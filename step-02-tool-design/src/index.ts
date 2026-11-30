@@ -6,6 +6,29 @@ interface Env {
   NOTES: KVNamespace;
 }
 
+interface NoteMetadata {
+  title: string;
+  preview: string;
+  createdAt: string;
+}
+
+interface Note {
+  id: string;
+  title: string;
+  preview: string;
+  createdAt: string;
+}
+
+const PREVIEW_MAX = 80;
+
+function makePreview(body: string): string {
+  return body.slice(0, PREVIEW_MAX);
+}
+
+function makeId(title: string): string {
+  return `note:${Date.now()}:${title.toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9-]/g, "")}`;
+}
+
 /**
  * Factory function that creates a fresh McpServer instance for each request.
  * No request state is kept in module scope — each call creates an independent server.
@@ -25,13 +48,47 @@ export function createServer(env: Env) {
   server.registerTool(
     "list_notes",
     {
-      description: "List all saved notes for the current user. Returns note IDs and previews.",
+      description: "List all saved notes for the current user. Returns note IDs, titles, previews and creation timestamps.",
       inputSchema: {},
       annotations: { readOnlyHint: true },
     },
     async () => {
       const list = await env.NOTES.list();
-      const notes = list.keys?.map((key: { name: string }) => ({ id: key.name, preview: key.name })) ?? [];
+      const keys = list.keys ?? [];
+
+      const notes: Note[] = await Promise.all(
+        keys.map(async (key: any) => {
+          const metadata = key.metadata as NoteMetadata | undefined;
+          if (metadata && metadata.title && metadata.preview && metadata.createdAt) {
+            return {
+              id: key.name,
+              title: metadata.title,
+              preview: metadata.preview,
+              createdAt: metadata.createdAt,
+            };
+          }
+
+          // Fallback for old notes without metadata
+          const value = await env.NOTES.get(key.name);
+          if (value !== null) {
+            const createdAt = new Date().toISOString();
+            return {
+              id: key.name,
+              title: key.name,
+              preview: makePreview(value),
+              createdAt,
+            };
+          }
+
+          // Shouldn't happen, but handle gracefully
+          return {
+            id: key.name,
+            title: key.name,
+            preview: "",
+            createdAt: new Date().toISOString(),
+          };
+        })
+      );
 
       return {
         content: [
@@ -40,7 +97,7 @@ export function createServer(env: Env) {
             text:
               notes.length === 0
                 ? "No notes saved yet."
-                : `You have ${notes.length} notes: ${notes.map((n: { id: string }) => n.id).join(", ")}`,
+                : notes.map((n) => `${n.id} | ${n.title} | ${n.createdAt} | ${n.preview}`).join("\n"),
           },
         ],
         structuredContent: { notes },
@@ -86,12 +143,17 @@ export function createServer(env: Env) {
       annotations: { readOnlyHint: false },
     },
     async ({ title, body }) => {
-      const id = `note:${Date.now()}:${title.toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9-]/g, "")}`;
-      await env.NOTES.put(id, body);
+      const id = makeId(title);
+      const createdAt = new Date().toISOString();
+      const preview = makePreview(body);
+
+      await env.NOTES.put(id, body, {
+        metadata: { title, preview, createdAt },
+      });
 
       return {
         content: [{ type: "text", text: `Created note "${id}" with title "${title}".` }],
-        structuredContent: { created: true, id, title },
+        structuredContent: { created: true, id, title, preview, createdAt },
       };
     }
   );
