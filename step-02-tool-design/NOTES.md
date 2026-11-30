@@ -22,3 +22,4 @@ A notes toolset (`list_notes`, `get_note`, `create_note`, `delete_note`) stored 
 - Tool annotations (readOnlyHint, destructiveHint) enable safe permissions
 - KV is eventually consistent (up to 1 minute), which is fine for notes
 - Stateless servers are essential for reliability in serverless environments
+KV=Key Value
