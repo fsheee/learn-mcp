@@ -72,3 +72,5 @@ Live MCP URL: https://learn-mcp-step-03.fsheekhi.workers.dev/mcp
 - Per-company skills (Step 10) can be scoped to a tenant, listed only for that company, and cached with `cacheScope: "private"`.
 
 **In short:** Prompts are a legacy primitive for static workflows. Skills are the modern, model-native way to package reusable procedures — they're just tools that happen to implement a skill protocol.
+
+Note: summarize_notes accepts a tag, but the notes tools have no tag field yet, so the model reads all notes. Tag filtering is a future improvement.
