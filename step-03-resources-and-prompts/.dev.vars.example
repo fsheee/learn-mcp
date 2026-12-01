@@ -1,0 +1,5 @@
+# Copy this file to .dev.vars and fill in your values
+# This file is for local development only - never commit actual secrets
+
+# Example (not used in this step since there's no auth yet):
+# UPSTREAM_API_KEY=your-api-key-here
