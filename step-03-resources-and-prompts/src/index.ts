@@ -193,6 +193,20 @@ export function createServer(env: Env) {
   );
 
   // Resource: note://{id} — individual note content
+  // The MCP URI template encodes variables in the URL path, so `id` arrives
+  // URL‑encoded (e.g. note%3A1795988181841%3Aprice-list). Decode it with a
+  // guarded fallback so an already‑decoded id still works.
+  function decodeNoteId(rawId: string): string {
+    try {
+      // If already plain, decodeURIComponent is a no-op on pure ASCII and returns the same string;
+      // on URL‑encoded strings it recovers the original.
+      return decodeURIComponent(rawId);
+    } catch {
+      return rawId;
+    }
+  }
+
+  // Resource: note://{id} — individual note content
   server.registerResource(
     "note",
     new ResourceTemplate("note://{id}", { list: undefined }),
@@ -202,7 +216,7 @@ export function createServer(env: Env) {
       mimeType: "text/plain",
     },
     async (uri, variables) => {
-      const noteId = variables.id as string;
+      const noteId = decodeNoteId(variables.id as string);
       const content = await env.NOTES.get(noteId);
       if (content === null) {
         throw new Error(`Note ${noteId} not found`);
