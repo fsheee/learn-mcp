@@ -1,0 +1,17 @@
+{
+  "compatibility_date": "2024-11-29",
+  "compatibility_flags": ["nodejs_compat"],
+  "kv_namespaces": [
+    {
+      "binding": "NOTES",
+      "id": "5761fca9a2d74e299f1a2aba7fbdf5d5"
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "AUTH_D1",
+      "database_name": "learn-mcp-step-04-auth",
+      "database_id": ""
+    }
+  ]
+}

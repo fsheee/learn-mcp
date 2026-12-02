@@ -1,0 +1,2 @@
+BETTER_AUTH_SECRET=test-secret-change-me-in-production
+BETTER_AUTH_URL=http://localhost:8787
