@@ -1,6 +1,7 @@
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { jwt, organization } from "better-auth/plugins";
+import { sso } from "@better-auth/sso";
 import { cimd } from "@better-auth/cimd";
 import { mcp } from "@better-auth/mcp";
 import type { ClientMetadataResourceFetch } from "@better-auth/oauth-provider";
@@ -67,8 +68,14 @@ export function createAuth(env: Env) {
     // tokens come from the MCP plugin, so disable it to keep the two apart.
     disabledPaths: ["/token"],
 
+    // Older MCP clients discover the server's OAuth endpoints via Dynamic
+    // Client Registration; without this the metadata reports
+    // `registration_endpoint: null` and such clients get refused.
+    dynamicClientRegistration: true,
+
     plugins: [
       organization(),
+      sso(),
       jwt({ disableSettingJwtHeader: true }),
       mcp({
         loginPage: "/sign-in",

@@ -15,5 +15,15 @@ coverage/
 .env.*
 !.env.example
 
+# Local OAuth / MCP flow test artifacts (session cookies, tokens, PKCE values)
+cookies.txt
+token.txt
+verifier.txt
+challenge.txt
+signed.txt
+body.json
+mcp-*.json
+tmp-*
+
 # OS and editor clutter
 .DS_Store

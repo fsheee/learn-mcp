@@ -137,20 +137,7 @@ async function handleSignIn(request: Request, auth: Auth, env: Env): Promise<Res
     oauth_query: oauthQuery,
   });
 
-  // Success is either JSON (no OAuth flow to resume) or a redirect to the
-  // consent page once the session cookie is set.
-  if (response.status >= 300 && response.status < 400) {
-    return response;
-  }
-
-  // A wrong password comes back as JSON; show it on the page instead of
-  // dumping JSON into the browser.
-  if (!response.ok) {
-    const message = await errorMessage(response, "Sign-in failed. Check your email and password.");
-    return html(signInPage(oauthQuery, message), 400);
-  }
-
-  return response;
+  return handleAuthResponse(response, oauthQuery, signInPage);
 }
 
 /** GET shows the sign-up form; POST creates the account and continues OAuth. */
@@ -189,16 +176,54 @@ async function handleSignUp(request: Request, auth: Auth, env: Env): Promise<Res
     oauth_query: oauthQuery,
   });
 
+  return handleAuthResponse(response, oauthQuery, signUpPage);
+}
+
+/**
+ * Handles the response from a sign-in or sign-up attempt. It follows HTTP
+ * redirects, parses JSON redirects from Better Auth, and shows errors on the
+ * form page.
+ */
+async function handleAuthResponse(
+  response: Response,
+  oauthQuery: string,
+  page: (query: string, error?: string) => string,
+): Promise<Response> {
+  // Success is often a 302 redirect to the consent page once the session
+  // cookie is set.
   if (response.status >= 300 && response.status < 400) {
     return response;
   }
 
-  if (!response.ok) {
-    const message = await errorMessage(response, "Could not create the account. Try another email.");
-    return html(signUpPage(oauthQuery, message), 400);
+  const body = await response.text();
+
+  // Better Auth may return JSON with a "redirect: true" flag instead of an
+  // HTTP redirect when the request was parsed as JSON. It also sets the
+  // session cookie, so we must forward it.
+  try {
+    const data = JSON.parse(body) as { redirect?: boolean; url?: string };
+    if (data.redirect && data.url) {
+      const redirectResponse = Response.redirect(
+        new URL(data.url, response.url).toString(),
+        302,
+      );
+      // Forward any Set-Cookie headers from Better Auth so the session cookie
+      // reaches the browser.
+      for (const cookie of response.headers.getSetCookie()) {
+        redirectResponse.headers.append("Set-Cookie", cookie);
+      }
+      return redirectResponse;
+    }
+  } catch {
+    // Not JSON or no redirect; fall through.
   }
 
-  return response;
+  if (!response.ok) {
+    const message = await errorMessage(body, "Action failed. Please try again.");
+    return html(page(oauthQuery, message), 400);
+  }
+
+  return new Response(body, response);
 }
 
 /**
@@ -232,17 +257,17 @@ async function postToAuth(
 
 /**
  * Returns the request's origin when the POST came from this site, or null when
- * a browser sent a different Origin (a cross-site form).
+ * a browser sent a different Origin (a cross-site form). Exported so the test
+ * exercises this function rather than a copy of it.
  */
-function sameOrigin(request: Request): string | null {
+export function sameOrigin(request: Request): string | null {
   const origin = new URL(request.url).origin;
   const sent = request.headers.get("origin");
   return sent && sent !== origin ? null : origin;
 }
 
 /** Reads Better Auth's JSON error message, with a readable fallback. */
-async function errorMessage(response: Response, fallback: string): Promise<string> {
-  const body = await response.text();
+async function errorMessage(body: string, fallback: string): Promise<string> {
   try {
     const parsed = JSON.parse(body) as { message?: string };
     if (parsed.message) return parsed.message;
