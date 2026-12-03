@@ -1,584 +1,336 @@
-import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import { z } from "zod";
-
-import { createBetterAuth } from "./better-auth";
-import { createDb } from "./db";
-import { organization, member } from "./db/schema";
-import { eq } from "drizzle-orm";
-
-// ---------------------------------------------------------------------------
-// Interfaces for stored notes
-// ---------------------------------------------------------------------------
-interface NoteMetadata {
-  title: string;
-  preview: string;
-  createdAt: string;
-}
-
-interface Note {
-  id: string;
-  title: string;
-  preview: string;
-  createdAt: string;
-}
-
-const PREVIEW_MAX = 80;
-
-function makePreview(body: string): string {
-  return body.slice(0, PREVIEW_MAX);
-}
-
-function makeId(title: string): string {
-  return `note:${Date.now()}:${title.toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9-]/g, "")}`;
-}
-
-// ---------------------------------------------------------------------------
-// User / tenant context resolved per request from the verified OAuth token
-// ---------------------------------------------------------------------------
-interface UserContext {
-  userId: string;
-  orgId: string;
-  role: "member" | "admin";
-  email?: string;
-  name?: string;
-}
-
-interface UnauthorizedError {
-  status: number;
-  body: {
-    error: string;
-    error_description: string;
-    /** OAuth / protected-resource discovery metadata for the client */
-    discovery?: {
-      authorizationServer?: {
-        authorization_endpoint?: string;
-        token_endpoint?: string;
-        /** CIMD — preferred per spec 2025-11-25 */
-        client_id_metadata_document?: string;
-      };
-      protectedResource?: {
-        resources: string[];
-        audience?: string;
-      };
-    };
-  };
-}
+import { env } from "cloudflare:workers";
+import { createMcpHandler } from "@modelcontextprotocol/server";
+import { requireMcpAuth } from "@better-auth/mcp";
+import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
+import { createAuth } from "./auth";
+import type { Auth } from "./auth";
+import { consentPage, errorPage, signInPage, signUpPage } from "./pages";
+import { createServer } from "./server";
+import { contextFromAuthInfo } from "./server";
+import { resolveUserContext } from "./tenant";
 
 /**
- * Extract the signed-in user's identity from a verified OAuth bearer token.
- *
- * Called before every tool / resource / prompt handler. Returns either a
- * resolved UserContext or an UnauthorizedError (401) that the caller should
- * convert into an MCP `input_required` / HTTP 401 response.
- *
- * The company (orgId) comes ONLY from the verified token — never from a tool
- * argument. The role is looked up fresh in the membership table on every
- * request, so removal/demotion takes effect on the next call.
+ * One handler for the whole Worker lifetime. `createMcpHandler` calls the
+ * factory once per HTTP request, and the factory builds a fresh MCP server
+ * from that request's verified token context. No request state lives here.
  */
-async function resolveUserContext(
-  auth: ReturnType<typeof createBetterAuth>,
-  env: Env,
-  request: Request,
-): Promise<{ unauthorized?: true; error?: UnauthorizedError } | { userContext: UserContext }> {
-  const authHeader = request.headers.get("authorization");
-  if (!authHeader || !authHeader.startsWith("Bearer ")) {
-    return {
-      unauthorized: true,
-      error: unauthorizedResponse(env, "unauthorized", "Missing or invalid authorization header. Use OAuth sign-in."),
-    };
-  }
+const mcpHandler = createMcpHandler(
+  (ctx) => {
+    const userContext = contextFromAuthInfo(ctx.authInfo);
+    // `env` from `cloudflare:workers` is the bindings for the request being
+    // served, which is why the module-level handler can still reach KV and D1.
+    return createServer(env as unknown as Env, userContext);
+  },
+  { legacy: "reject" }, // serve only the stateless 2026-07-28 protocol
+);
 
-  const token = authHeader.substring(7); // Strip "Bearer "
-
-  try {
-    // Verify the bearer token against Better Auth's session store (D1).
-    // This validates signature, expiry, audience, and returns the user session.
-    // NOTE: replace `verifyToken` with the actual Better Auth API method once
-    // confirmed; see `better-auth.ts` for the instance API.
-    const verified = await auth.api.verifyToken({ body: { token } });
-
-    if (!verified || !verified.user) {
-      return {
-        unauthorized: true,
-        error: unauthorizedResponse(env, "invalid_token", "The bearer token is invalid or expired."),
-      };
-    }
-
-    const userId = verified.user.id;
-
-    const db = createDb(env.AUTH_D1);
-
-    // Look up membership + role in the database on every request — never trust
-    // a role cached from a previous call. Membership/re-checked-every-request
-    // is the bootcamp's multi-tenancy rule (step 7 / AGENTS.md).
-    const memberRow = await db.query.member.findFirst({
-      where: eq(member.userId, userId),
-    });
-
-    let orgId: string;
-    let role: "member" | "admin" = "member";
-
-    if (memberRow) {
-      const orgRow = await db.query.organization.findFirst({
-        where: eq(organization.id, memberRow.organizationId),
-      });
-      if (orgRow) {
-        orgId = orgRow.id;
-        role = memberRow.role as "member" | "admin";
-      } else {
-        // Organization row missing — shouldn't happen, but treat as unassociated
-        orgId = userId;
-      }
-    } else {
-      // No membership yet → create a personal company on first sign-in.
-      const [newOrg] = await db
-        .insert(organization)
-        .values({ name: `Company of ${userId}`, slug: `company-${userId}` })
-        .returning();
-      await db.insert(member).values({
-        organizationId: newOrg.id,
-        userId,
-        role: "member",
-      });
-      orgId = newOrg.id;
-      role = "member";
-    }
-
-    return {
-      userContext: {
-        userId,
-        orgId,
-        role,
-        email: verified.user.email,
-        name: verified.user.name,
-      },
-    };
-  } catch (err) {
-    console.error("Error verifying token:", err);
-    return {
-      unauthorized: true,
-      error: unauthorizedResponse(env, "server_error", "Failed to verify authorization token."),
-    };
-  }
-}
-
-/**
- * Build the 401 response body including OAuth / protected-resource discovery
- * metadata so an MCP client (Claude, ChatGPT) can discover the auth server
- * and show the user a sign-in URL.
- */
-function unauthorizedResponse(
-  env: Env,
-  error: string,
-  description: string,
-): UnauthorizedError {
-  const discovery = {
-    authorizationServer: {
-      authorization_endpoint: `${env.BETTER_AUTH_URL}/oauth/authorize`,
-      token_endpoint: `${env.BETTER_AUTH_URL}/oauth/token`,
-      // CIMD — Client ID Metadata Document (preferred per spec 2025-11-25)
-      client_id_metadata_document: `${env.BETTER_AUTH_URL}/.well-known/oauth-client-metadata`,
-    },
-    protectedResource: {
-      resources: [`${env.BETTER_AUTH_URL}/mcp`],
-      audience: env.BETTER_AUTH_URL,
-    },
-  };
-
-  return {
-    status: 401,
-    body: { error, error_description: description, discovery },
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Factory: create a fresh McpServer per request (stateless, 2026-07-28 spec)
-// ---------------------------------------------------------------------------
-export function createServer(env: Env) {
-  const auth = createBetterAuth(env.AUTH_D1, {
-    BETTER_AUTH_SECRET: env.BETTER_AUTH_SECRET,
-    BETTER_AUTH_URL: env.BETTER_AUTH_URL,
-  });
-
-  const server = new McpServer(
-    { name: "learn-mcp-step-04", version: "0.1.0" },
-    {
-      instructions:
-        "This is a notes server for Stockroom sales reps. Use list_notes to see all notes, get_note to read one, create_note to add one, delete_note to remove one. Notes are stored in Workers KV.",
-    }
-  );
-
-  // Wrap a handler so it always resolves user context first, then delegates.
-  function authenticatedHandler<TArgs extends Record<string, unknown>>(
-    handler: (args: TArgs, userContext: UserContext) => Promise<ReturnType<typeof server["registerTool"]> extends never ? unknown : unknown>,
-  ) {
-    return async (args: TArgs, extra: { request?: Request }) => {
-      const request = extra?.request;
-      if (!request) {
-        return {
-          content: [{ type: "text", text: "Internal error: unable to resolve request context." }],
-          isError: true,
-        } as never;
-      }
-
-      const resolved = await resolveUserContext(auth, env, request);
-      if ("unauthorized" in resolved && resolved.unauthorized) {
-        // Build an MCP `input_required` style error so clients can show the
-        // OAuth discovery metadata and initiate sign-in.
-        return {
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify({
-                error: resolved.error!.body.error,
-                error_description: resolved.error!.body.error_description,
-                discovery: resolved.error!.body.discovery,
-              }),
-            },
-          ],
-          isError: true,
-        } as never;
-      }
-
-      return handler(args, resolved.userContext);
-    };
-  }
-
-  // --- Tool 1: list_notes — read-only, tenant-scoped ---
-  server.registerTool(
-    "list_notes",
-    {
-      description: "List all saved notes for the current user's company. Returns note IDs, titles, previews and creation timestamps.",
-      inputSchema: {},
-      annotations: { readOnlyHint: true },
-    },
-    authenticatedHandler(async (_args, userContext) => {
-      // KV keys are prefixed with org:<orgId>:user:<userId>:note:<noteId>
-      const prefix = `org:${userContext.orgId}:user:${userContext.userId}:note:`;
-
-      const list = await env.NOTES.list({ prefix });
-      const keys = list.keys ?? [];
-
-      const notes: Note[] = await Promise.all(
-        keys.map(async (key: any) => {
-          const metadata = key.metadata as NoteMetadata | undefined;
-          return {
-            id: key.name,
-            title: metadata?.title ?? key.name,
-            preview: metadata?.preview ?? "",
-            createdAt: metadata?.createdAt ?? new Date().toISOString(),
-          };
-        })
-      );
-
-      const text =
-        notes.length === 0
-          ? "No notes saved yet."
-          : notes.map((n) => `${n.id} | ${n.title} | ${n.createdAt} | ${n.preview}`).join("\n");
-
-      return {
-        content: [{ type: "text", text }],
-        structuredContent: { notes },
-      };
-    })
-  );
-
-  // --- Tool 2: get_note — read-only ---
-  server.registerTool(
-    "get_note",
-    {
-      description: "Read the full content of one note by its ID.",
-      inputSchema: {
-        id: z.string().min(1).max(200).describe("The ID of the note to read"),
-      },
-      annotations: { readOnlyHint: true },
-    },
-    authenticatedHandler(async ({ id }, userContext) => {
-      const noteKey = `org:${userContext.orgId}:user:${userContext.userId}:note:${id}`;
-      const value = await env.NOTES.get(noteKey);
-
-      if (value === null) {
-        return {
-          content: [{ type: "text", text: `No note found with ID "${id}".` }],
-          structuredContent: { found: false, id },
-        };
-      }
-
-      return {
-        content: [{ type: "text", text: `Note "${id}": ${value}` }],
-        structuredContent: { found: true, id, content: value },
-      };
-    })
-  );
-
-  // --- Tool 3: create_note — write ---
-  server.registerTool(
-    "create_note",
-    {
-      description: "Create a new note with a title and body. The ID is auto-generated from the title.",
-      inputSchema: {
-        title: z.string().min(1).max(200).describe("Short title for the note"),
-        body: z.string().max(5000).describe("The full note content"),
-      },
-      annotations: { readOnlyHint: false },
-    },
-    authenticatedHandler(async ({ title, body }, userContext) => {
-      const id = makeId(title);
-      const createdAt = new Date().toISOString();
-      const preview = makePreview(body);
-
-      // KV key prefixed with org and user ID — tenant isolation at rest
-      const key = `org:${userContext.orgId}:user:${userContext.userId}:note:${id}`;
-
-      await env.NOTES.put(key, body, {
-        metadata: { title, preview, createdAt },
-      });
-
-      await server.sendResourceListChanged();
-
-      return {
-        content: [{ type: "text", text: `Created note "${id}" with title "${title}".` }],
-        structuredContent: { created: true, id, title, preview, createdAt },
-      };
-    })
-  );
-
-  // --- Tool 4: delete_note — destructive ---
-  server.registerTool(
-    "delete_note",
-    {
-      description: "Permanently delete a note by its ID. Cannot be undone.",
-      inputSchema: {
-        id: z.string().min(1).max(200).describe("The ID of the note to delete"),
-      },
-      annotations: { readOnlyHint: false, destructiveHint: true },
-    },
-    authenticatedHandler(async ({ id }, userContext) => {
-      // Members can only delete their own notes; admins can delete any note in org.
-      if (userContext.role !== "admin") {
-        const noteKey = `org:${userContext.orgId}:user:${userContext.userId}:note:${id}`;
-        const exists = await env.NOTES.get(noteKey);
-        if (exists === null) {
-          return {
-            content: [{ type: "text", text: `No note found with ID "${id}" — nothing to delete.` }],
-            structuredContent: { deleted: false, id },
-          };
-        }
-      }
-
-      const noteKey = userContext.role === "admin"
-        ? id
-        : `org:${userContext.orgId}:user:${userContext.userId}:note:${id}`;
-
-      await env.NOTES.delete(noteKey);
-
-      await server.sendResourceListChanged();
-
-      return {
-        content: [{ type: "text", text: `Deleted note "${id}".` }],
-        structuredContent: { deleted: true, id },
-      };
-    })
-  );
-
-  // --- Resource: note://{id} — individual note content ---
-  function decodeNoteId(rawId: string): string {
-    try {
-      return decodeURIComponent(rawId);
-    } catch {
-      return rawId;
-    }
-  }
-
-  server.registerResource(
-    "note",
-    new ResourceTemplate("note://{id}", { list: undefined }),
-    {
-      title: "Note",
-      description: "A saved note with full content",
-      mimeType: "text/plain",
-    },
-    async (uri, variables) => {
-      const noteId = decodeNoteId(variables.id as string);
-
-      // Build a synthetic request to resolve user context from headers
-      const resolved = await resolveUserContext(
-        auth,
-        env,
-        new Request("http://localhost/mcp", { headers: { authorization: "" } }),
-      );
-      if ("unauthorized" in resolved && resolved.unauthorized) {
-        throw new Error("Unauthorized — sign in via OAuth before reading resources.");
-      }
-
-      const userContext = resolved.userContext;
-      const noteKey = `org:${userContext.orgId}:user:${userContext.userId}:note:${noteId}`;
-      const content = await env.NOTES.get(noteKey);
-      if (content === null) {
-        throw new Error(`Note ${noteId} not found`);
-      }
-      return {
-        contents: [{ uri: uri.href, mimeType: "text/plain", text: content }],
-      };
-    }
-  );
-
-  // --- Resource: notes://list — list of all notes ---
-  server.registerResource(
-    "notes-list",
-    "notes://list",
-    {
-      title: "All Notes",
-      description: "List of all saved notes with metadata",
-      mimeType: "application/json",
-    },
-    async (uri) => {
-      const resolved = await resolveUserContext(
-        auth,
-        env,
-        new Request("http://localhost/mcp", { headers: { authorization: "" } }),
-      );
-      if ("unauthorized" in resolved && resolved.unauthorized) {
-        throw new Error("Unauthorized — sign in via OAuth before reading resources.");
-      }
-
-      const userContext = resolved.userContext;
-      const prefix = `org:${userContext.orgId}:user:${userContext.userId}:note:`;
-
-      const list = await env.NOTES.list({ prefix });
-      const keys = list.keys ?? [];
-
-      const notes = await Promise.all(
-        keys.map(async (key: any) => {
-          const metadata = key.metadata as NoteMetadata | undefined;
-          if (metadata && metadata.title && metadata.preview && metadata.createdAt) {
-            return {
-              id: key.name,
-              title: metadata.title,
-              preview: metadata.preview,
-              createdAt: metadata.createdAt,
-            };
-          }
-          const value = await env.NOTES.get(key.name);
-          if (value !== null) {
-            const createdAt = new Date().toISOString();
-            return {
-              id: key.name,
-              title: key.name,
-              preview: makePreview(value),
-              createdAt,
-            };
-          }
-          return {
-            id: key.name,
-            title: key.name,
-            preview: "",
-            createdAt: new Date().toISOString(),
-          };
-        })
-      );
-
-      return {
-        contents: [
-          {
-            uri: uri.href,
-            mimeType: "application/json",
-            text: JSON.stringify({ notes }),
-          },
-        ],
-      };
-    }
-  );
-
-  // --- Prompt: summarize_notes ---
-  server.registerPrompt(
-    "summarize_notes",
-    {
-      title: "Summarize Notes",
-      description: "Generate a summary of notes, optionally filtered by tag",
-      argsSchema: {
-        tag: z.string().optional().describe("Optional tag to filter notes (e.g., 'meeting', 'client')"),
-      },
-    },
-    ({ tag }) => {
-      const filterInstruction = tag ? ` for notes tagged "${tag}"` : "";
-      return {
-        messages: [
-          {
-            role: "user",
-            content: {
-              type: "text",
-              text: `Please use the notes tools to list all notes${filterInstruction}, then read each one and provide a concise summary grouped by topic. Include key action items and decisions.`,
-            },
-          },
-        ],
-      };
-    }
-  );
-
-  return server;
-}
-
-// ---------------------------------------------------------------------------
-// Worker fetch handler — requires valid token on /mcp
-// ---------------------------------------------------------------------------
 export default {
-  async fetch(request: Request, env: Env, ctx: unknown): Promise<Response> {
+  async fetch(request: Request): Promise<Response> {
+    const workerEnv = env as unknown as Env;
     const url = new URL(request.url);
+    const auth = createAuth(workerEnv);
 
-    if (url.pathname !== "/mcp") {
-      return new Response("Not found", { status: 404 });
+    // Better Auth serves sign-up, sign-in, OAuth and the discovery documents
+    // at the well-known paths. One handler covers all of them.
+    if (url.pathname.startsWith("/api/auth/") || url.pathname.startsWith("/.well-known/")) {
+      return auth.handler(request);
     }
 
-    // Require a valid bearer token before delegating to the MCP transport.
-    // If missing or invalid, return 401 with OAuth discovery metadata so the
-    // client can show a sign-in UI and register via CIMD (preferred) or DCR.
-    const authHeader = request.headers.get("authorization");
-    if (!authHeader || !authHeader.startsWith("Bearer ")) {
-      const body = unauthorizedResponse(
-        env,
-        "unauthorized",
-        "Missing or invalid authorization header. Use OAuth sign-in.",
-      );
-      return new Response(JSON.stringify(body), {
-        status: body.status,
-        headers: { "content-type": "application/json", "www-authenticate": "Bearer" },
-      });
+    if (url.pathname === "/sign-in") {
+      return handleSignIn(request, auth, workerEnv);
     }
 
-    const token = authHeader.substring(7);
-
-    // We need a Better Auth instance to verify the token. Create one per request
-    // (stateless) using the D1 binding and env vars.
-    const auth = createBetterAuth(env.AUTH_D1, {
-      BETTER_AUTH_SECRET: env.BETTER_AUTH_SECRET,
-      BETTER_AUTH_URL: env.BETTER_AUTH_URL,
-    });
-
-    let validToken = false;
-    try {
-      const verified = await auth.verifyToken(token);
-      validToken = verified && !!verified.user;
-    } catch {
-      validToken = false;
+    if (url.pathname === "/sign-up") {
+      return handleSignUp(request, auth, workerEnv);
     }
 
-    if (!validToken) {
-      const body = unauthorizedResponse(env, "invalid_token", "The bearer token is invalid or expired.");
-      return new Response(JSON.stringify(body), {
-        status: body.status,
-        headers: { "content-type": "application/json", "www-authenticate": "Bearer" },
-      });
+    if (url.pathname === "/consent") {
+      return handleConsent(request, auth, workerEnv);
     }
 
-    // Stateless mode: no sessionIdGenerator = no session tracking (2026-07-28 spec).
-    const transport = new WebStandardStreamableHTTPServerTransport({
-      sessionIdGenerator: undefined,
-    });
+    if (url.pathname === "/mcp") {
+      return handleMcp(request, workerEnv, auth);
+    }
 
-    const server = createServer(env);
-    await server.connect(transport);
-    return transport.handleRequest(request);
+    return new Response("Not found", { status: 404 });
   },
 };
+
+/**
+ * The MCP endpoint. `requireMcpAuth` verifies the bearer token (signature,
+ * issuer, audience, expiry), then we turn its subject into a company and role
+ * before the request reaches any tool.
+ */
+async function handleMcp(request: Request, workerEnv: Env, auth: Auth): Promise<Response> {
+  const guarded = requireMcpAuth(
+    auth,
+    async (req, claims) => {
+      const userId = typeof claims.sub === "string" ? claims.sub : null;
+      if (!userId) {
+        return Response.json(
+          { error: "invalid_token", error_description: "Token has no subject" },
+          { status: 401 },
+        );
+      }
+
+      let userContext;
+      try {
+        userContext = await resolveUserContext(workerEnv, userId);
+      } catch (error) {
+        // A user who was deleted after the token was issued, or a broken
+        // membership row, is refused rather than guessing a tenant.
+        return Response.json(
+          {
+            error: "invalid_token",
+            error_description: `Could not resolve the caller's company: ${String(error)}`,
+          },
+          { status: 403 },
+        );
+      }
+
+      return mcpHandler.fetch(req, {
+        authInfo: {
+          token: "",
+          clientId: typeof claims.client_id === "string" ? claims.client_id : "",
+          scopes: typeof claims.scope === "string" ? claims.scope.split(" ") : [],
+          expiresAt: typeof claims.exp === "number" ? claims.exp : undefined,
+          extra: { userContext },
+        },
+      });
+    },
+    { resource: new URL("/mcp", workerEnv.BETTER_AUTH_URL).toString() },
+  );
+
+  return guarded(request);
+}
+
+/** GET shows the form; POST signs the user in and continues the OAuth flow. */
+async function handleSignIn(request: Request, auth: Auth, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+
+  if (request.method === "GET") {
+    return html(signInPage(url.search.slice(1)));
+  }
+
+  if (request.method !== "POST") {
+    return new Response("Method not allowed", { status: 405 });
+  }
+
+  const form = await request.formData();
+  const email = String(form.get("email") ?? "");
+  const password = String(form.get("password") ?? "");
+  const oauthQuery = String(form.get("oauth_query") ?? "");
+
+  if (!email || !password) {
+    return html(signInPage(oauthQuery, "Enter your email and password."), 400);
+  }
+
+  // Better Auth refuses a POST with no Origin, and a cross-site form must not
+  // be able to submit credentials here on the user's behalf.
+  if (!sameOrigin(request)) {
+    return html(errorPage("This form must be submitted from this site."), 403);
+  }
+
+  const response = await postToAuth(auth, request, "/api/auth/sign-in/email", env.BETTER_AUTH_URL, {
+    email,
+    password,
+    oauth_query: oauthQuery,
+  });
+
+  // Success is either JSON (no OAuth flow to resume) or a redirect to the
+  // consent page once the session cookie is set.
+  if (response.status >= 300 && response.status < 400) {
+    return response;
+  }
+
+  // A wrong password comes back as JSON; show it on the page instead of
+  // dumping JSON into the browser.
+  if (!response.ok) {
+    const message = await errorMessage(response, "Sign-in failed. Check your email and password.");
+    return html(signInPage(oauthQuery, message), 400);
+  }
+
+  return response;
+}
+
+/** GET shows the sign-up form; POST creates the account and continues OAuth. */
+async function handleSignUp(request: Request, auth: Auth, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+
+  if (request.method === "GET") {
+    return html(signUpPage(url.search.slice(1)));
+  }
+
+  if (request.method !== "POST") {
+    return new Response("Method not allowed", { status: 405 });
+  }
+
+  const form = await request.formData();
+  const name = String(form.get("name") ?? "").trim();
+  const email = String(form.get("email") ?? "").trim();
+  const password = String(form.get("password") ?? "");
+  const oauthQuery = String(form.get("oauth_query") ?? "");
+
+  if (!name || !email || password.length < 8) {
+    return html(
+      signUpPage(oauthQuery, "Enter your name, email and a password of at least 8 characters."),
+      400,
+    );
+  }
+
+  if (!sameOrigin(request)) {
+    return html(errorPage("This form must be submitted from this site."), 403);
+  }
+
+  const response = await postToAuth(auth, request, "/api/auth/sign-up/email", env.BETTER_AUTH_URL, {
+    name,
+    email,
+    password,
+    oauth_query: oauthQuery,
+  });
+
+  if (response.status >= 300 && response.status < 400) {
+    return response;
+  }
+
+  if (!response.ok) {
+    const message = await errorMessage(response, "Could not create the account. Try another email.");
+    return html(signUpPage(oauthQuery, message), 400);
+  }
+
+  return response;
+}
+
+/**
+ * Sends a form's credentials to a Better Auth endpoint as a browser
+ * navigation. The plugin's after-hook sees the new session cookie and resumes
+ * the authorization request with a redirect to the consent page, so the
+ * response is passed back to the browser untouched.
+ */
+async function postToAuth(
+  auth: Auth,
+  request: Request,
+  path: string,
+  baseURL: string,
+  payload: Record<string, string>,
+): Promise<Response> {
+  return auth.handler(
+    new Request(new URL(path, baseURL), {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: request.headers.get("accept") ?? "text/html",
+        cookie: request.headers.get("cookie") ?? "",
+        // Better Auth trusts its configured base URL, so send that as the
+        // origin even when the page was opened on another local host name.
+        origin: new URL(baseURL).origin,
+      },
+      body: JSON.stringify(payload),
+    }),
+  );
+}
+
+/**
+ * Returns the request's origin when the POST came from this site, or null when
+ * a browser sent a different Origin (a cross-site form).
+ */
+function sameOrigin(request: Request): string | null {
+  const origin = new URL(request.url).origin;
+  const sent = request.headers.get("origin");
+  return sent && sent !== origin ? null : origin;
+}
+
+/** Reads Better Auth's JSON error message, with a readable fallback. */
+async function errorMessage(response: Response, fallback: string): Promise<string> {
+  const body = await response.text();
+  try {
+    const parsed = JSON.parse(body) as { message?: string };
+    if (parsed.message) return parsed.message;
+  } catch {
+    // The body was not JSON; use the fallback.
+  }
+  return fallback;
+}
+
+/** GET shows the consent screen; POST records the choice and redirects back. */
+async function handleConsent(request: Request, auth: Auth, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+
+  if (request.method === "GET") {
+    const signedQuery = url.search.slice(1);
+    if (!signedQuery) {
+      return html(
+        errorPage("This consent link is missing its signed request. Start again from your AI app."),
+        400,
+      );
+    }
+
+    // Check the page came from a real authorization request before showing a
+    // client name: an unsigned or edited query is refused here and again when
+    // the choice is posted back.
+    const { secret } = await auth.$context;
+    if (!(await verifyOAuthQueryParams(signedQuery, secret))) {
+      return html(
+        errorPage("This consent link is invalid or has expired. Start again from your AI app."),
+        400,
+      );
+    }
+
+    return html(consentPage(signedQuery));
+  }
+
+  if (request.method !== "POST") {
+    return new Response("Method not allowed", { status: 405 });
+  }
+
+  const form = await request.formData();
+  const oauthQuery = String(form.get("oauth_query") ?? "");
+  const accept = form.get("accept") === "yes";
+
+  if (!oauthQuery) {
+    return html(errorPage("This consent request is missing its signed request."), 400);
+  }
+
+  if (!sameOrigin(request)) {
+    return html(errorPage("This form must be submitted from this site."), 403);
+  }
+
+  // The session cookie comes from the browser, so this call acts as the user
+  // who is looking at the consent page.
+  const consentRequest = new Request(new URL("/api/auth/oauth2/consent", env.BETTER_AUTH_URL), {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json",
+      cookie: request.headers.get("cookie") ?? "",
+      origin: new URL(env.BETTER_AUTH_URL).origin,
+    },
+    body: JSON.stringify({ accept, oauth_query: oauthQuery }),
+  });
+
+  const response = await auth.handler(consentRequest);
+  const body = await response.text();
+
+  if (!response.ok) {
+    return html(errorPage(`Consent failed: ${body}`), 400);
+  }
+
+  try {
+    const data = JSON.parse(body) as { url?: string };
+    if (data.url) {
+      // Back to the client with the authorization code, or with access_denied.
+      return Response.redirect(data.url, 302);
+    }
+  } catch {
+    // fall through to the error page
+  }
+
+  return html(errorPage("Better Auth did not return a redirect after consent."), 500);
+}
+
+function html(body: string, status = 200): Response {
+  return new Response(body, {
+    status,
+    headers: { "content-type": "text/html; charset=utf-8" },
+  });
+}

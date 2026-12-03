@@ -1,0 +1,13 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1796248948585,
+      "tag": "0000_bored_justin_hammer",
+      "breakpoints": true
+    }
+  ]
+}

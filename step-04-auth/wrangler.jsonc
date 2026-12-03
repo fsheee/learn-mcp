@@ -1,17 +1,30 @@
 {
-  "compatibility_date": "2024-11-29",
-  "compatibility_flags": ["nodejs_compat"],
+  "name": "learn-mcp-step-04",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-02",
   "kv_namespaces": [
     {
       "binding": "NOTES",
-      "id": "5761fca9a2d74e299f1a2aba7fbdf5d5"
+      "id": "f4668c912df646fab478f428671d1d45"
     }
   ],
   "d1_databases": [
     {
       "binding": "AUTH_D1",
       "database_name": "learn-mcp-step-04-auth",
-      "database_id": ""
+      "database_id": "6547e75c-f266-453d-9b4b-e2e0d8730839"
     }
-  ]
+  ],
+  "vars": {
+    "BETTER_AUTH_URL": "https://learn-mcp-step-04.fsheekhi.workers.dev"
+  },
+  "alias": {
+    // Better Auth and the MCP SDK each import Zod as `zod` and `zod/v4`;
+    // without this alias the bundle ends up with two Zod copies and fails at
+    // startup with "ZodLazy is not a constructor".
+    "zod/v4": "zod"
+  },
+  "secrets": {
+    "required": ["BETTER_AUTH_SECRET"]
+  }
 }
