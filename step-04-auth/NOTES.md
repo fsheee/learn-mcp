@@ -1,7 +1,17 @@
 # Step 04 notes
 
 Live server: https://learn-mcp-step-04.fsheekhi.workers.dev/mcp
-Defence: https://github.com/panaversity/learn-mcp/tree/main/step-04-auth
+
+Authentication Pages
+
+Sign in: https://learn-mcp-step-04.fsheekhi.workers.dev/sign-in
+
+Sign up: https://learn-mcp-step-04.fsheekhi.workers.dev/sign-up
+
+Users can create a new account through the sign-up page and log in to their existing account through the sign-in page.
+
+
+
 
 ## Security review notes
 
