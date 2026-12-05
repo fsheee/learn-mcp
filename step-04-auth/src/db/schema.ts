@@ -267,3 +267,31 @@ export const oauthClientAssertion = sqliteTable("oauth_client_assertion", {
   id: text("id").primaryKey(),
   expiresAt: integer("expires_at", { mode: "timestamp" }).notNull(),
 });
+
+// ---------------------------------------------------------------------------
+// SSO plugin: OIDC/SAML providers linked to companies (tenants)
+// ---------------------------------------------------------------------------
+// The SSO plugin expects the model name "ssoProvider" (camelCase), which the
+// Drizzle adapter uses directly for schema checks. We name the table the same
+// so the physical table name matches the model name.
+export const ssoProvider = sqliteTable("ssoProvider", {
+  id: text("id").primaryKey(),
+  issuer: text("issuer").notNull(),
+  oidcConfig: text("oidc_config"),
+  samlConfig: text("saml_config"),
+  userId: text("user_id")
+    .notNull()
+    .references(() => user.id, { onDelete: "cascade" }),
+  providerId: text("provider_id").notNull().unique(),
+  organizationId: text("organization_id").references(() => organization.id, {
+    onDelete: "set null",
+  }),
+  domain: text("domain").notNull(),
+  domainVerified: integer("domain_verified", { mode: "boolean" }).default(false),
+  createdAt: integer("created_at", { mode: "timestamp" })
+    .notNull()
+    .default(sql`(unixepoch())`),
+  updatedAt: integer("updated_at", { mode: "timestamp" })
+    .notNull()
+    .default(sql`(unixepoch())`),
+});

@@ -7,6 +7,7 @@ import { mcp } from "@better-auth/mcp";
 import type { ClientMetadataResourceFetch } from "@better-auth/oauth-provider";
 import { createDb } from "./db";
 import * as schema from "./db/schema";
+import { Resend } from "resend";
 
 /**
  * Fetch transport for Client ID Metadata Documents.
@@ -58,6 +59,31 @@ export function createAuth(env: Env) {
 
     emailAndPassword: {
       enabled: true,
+      sendResetPassword: async ({ user, url, token }, request) => {
+        const resend = new Resend(env.RESEND_API_KEY);
+        await resend.emails.send({
+          from: "Stockroom Notes <noreply@fsheekhi.workers.dev>",
+          to: user.email,
+          subject: "Reset your Stockroom Notes password",
+          html: `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Reset your password</title>
+</head>
+<body style="font: 16px/1.5 system-ui, sans-serif; max-width: 26rem; margin: 4rem auto; padding: 0 1rem; color-scheme: light dark;">
+  <h1 style="font-size: 1.35rem;">Reset your password</h1>
+  <p>Someone requested a password reset for your Stockroom Notes account. If that was you, click the link below:</p>
+  <p style="margin: 1.5rem 0;"><a href="${url}" style="display: inline-block; padding: 0.6rem 1rem; background: #0066cc; color: white; text-decoration: none; border-radius: 4px;">Reset password</a></p>
+  <p class="muted" style="opacity: 0.75; font-size: 0.9rem;">This link expires in 1 hour. If you didn't request this, you can safely ignore this email.</p>
+  <hr style="margin: 2rem 0; border: none; border-top: 1px solid #ccc;" />
+  <p class="muted" style="opacity: 0.75; font-size: 0.9rem;">If the button doesn't work, copy this link into your browser:<br /><code style="word-break: break-all;">${url}</code></p>
+</body>
+</html>`,
+          text: `Reset your password\n\nSomeone requested a password reset for your Stockroom Notes account. If that was you, visit this link:\n\n${url}\n\nThis link expires in 1 hour. If you didn't request this, you can safely ignore this email.`,
+        });
+      },
     },
 
     session: {
@@ -68,10 +94,15 @@ export function createAuth(env: Env) {
     // tokens come from the MCP plugin, so disable it to keep the two apart.
     disabledPaths: ["/token"],
 
-    // Older MCP clients discover the server's OAuth endpoints via Dynamic
-    // Client Registration; without this the metadata reports
-    // `registration_endpoint: null` and such clients get refused.
-    dynamicClientRegistration: true,
+    // Client registration is handled by cimd() below, which is the 2026-07-28
+    // MCP profile's preferred path and advertises
+    // `client_id_metadata_document_supported: true`. Dynamic Client
+    // Registration (RFC 7591) is deprecated in that profile, so it stays off
+    // and `registration_endpoint` is omitted. If an older client ever needs
+    // the fallback, enable it on mcp() itself (not here) with:
+    //   allowDynamicClientRegistration: true,
+    //   allowUnauthenticatedClientRegistration: true,
+    // and accept that anyone may then register a client.
 
     plugins: [
       organization(),
@@ -86,6 +117,12 @@ export function createAuth(env: Env) {
         // Build the auth instance fresh per request, so seed the resource
         // per process rather than per adapter instance.
         resourceSeedScope: "process",
+        // Enable Dynamic Client Registration (RFC 7591) so older MCP clients
+        // and tools like the MCP Inspector can auto-register without a
+        // Client ID Metadata Document. This is the fallback path the
+        // 2026-07-28 MCP profile deprecates but keeps available.
+        allowDynamicClientRegistration: true,
+        allowUnauthenticatedClientRegistration: true,
       }),
       cimd({
         fetchClientMetadataResource,

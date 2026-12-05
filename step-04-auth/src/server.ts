@@ -56,7 +56,7 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
     "list_notes",
     {
       description:
-        "List the notes saved for the signed-in user's company. Returns each note's ID, title, preview and creation time.",
+        "List the notes saved by the signed-in user. Returns each note's ID, title, preview and creation time.",
       inputSchema: z.object({}),
       annotations: { readOnlyHint: true },
     },
@@ -171,6 +171,39 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
       } catch (error) {
         return forbidden(error);
       }
+    },
+  );
+
+  // --- Tool 6: get_my_identity — read-only, shows authenticated identity ---
+  server.registerTool(
+    "get_my_identity",
+    {
+      description:
+        "Return the authenticated caller's identity: user ID, email, name, company ID and role. No arguments — all fields come from the verified access token.",
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true },
+    },
+    async (): Promise<CallToolResult> => {
+      const identity = {
+        userId: ctx.userId,
+        email: ctx.email,
+        name: ctx.name,
+        orgId: ctx.orgId,
+        role: ctx.role,
+      };
+      return {
+        content: [
+          {
+            type: "text",
+            text:
+              `User: ${identity.name} <${identity.email}>\n` +
+              `User ID: ${identity.userId}\n` +
+              `Company ID: ${identity.orgId}\n` +
+              `Role: ${identity.role}`,
+          },
+        ],
+        structuredContent: { identity },
+      };
     },
   );
 

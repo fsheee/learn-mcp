@@ -62,6 +62,7 @@ export function signInPage(signedQuery: string, error?: string): string {
     <input id="password" name="password" type="password" autocomplete="current-password" required />
     <button type="submit">Sign in</button>
   </form>
+  <p class="muted"><a href="/forgot-password?${escapeHtml(signedQuery)}">Forgot password?</a></p>
   <p class="muted">No account yet? <a href="/sign-up?${escapeHtml(signedQuery)}">Create one</a>.</p>`,
   );
 }
@@ -115,6 +116,42 @@ export function consentPage(signedQuery: string, error?: string): string {
       <button type="submit" name="accept" value="no">Deny</button>
     </div>
   </form>`,
+  );
+}
+
+export function forgotPasswordPage(signedQuery: string, error?: string, success?: string): string {
+  return layout(
+    "Forgot password — Stockroom Notes",
+    `<h1>Forgot password?</h1>
+  <p class="muted">Enter your email address and we'll send you a link to reset your password.</p>
+  ${error ? `<p class="error">${escapeHtml(error)}</p>` : ""}
+  ${success ? `<p class="success" style="color: #065f00;">${escapeHtml(success)}</p>` : ""}
+  <form method="post" action="/forgot-password">
+    <input type="hidden" name="oauth_query" value="${escapeHtml(signedQuery)}" />
+    <label for="email">Email</label>
+    <input id="email" name="email" type="email" autocomplete="email" required />
+    <button type="submit">Send reset link</button>
+  </form>
+  <p class="muted">Remember your password? <a href="/sign-in?${escapeHtml(signedQuery)}">Sign in</a>.</p>`,
+  );
+}
+
+export function resetPasswordPage(signedQuery: string, token: string, error?: string): string {
+  return layout(
+    "Reset password — Stockroom Notes",
+    `<h1>Reset your password</h1>
+  <p class="muted">Enter your new password below. It must be at least 8 characters.</p>
+  ${error ? `<p class="error">${escapeHtml(error)}</p>` : ""}
+  <form method="post" action="/reset-password">
+    <input type="hidden" name="oauth_query" value="${escapeHtml(signedQuery)}" />
+    <input type="hidden" name="token" value="${escapeHtml(token)}" />
+    <label for="password">New password</label>
+    <input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required />
+    <label for="confirm">Confirm new password</label>
+    <input id="confirm" name="confirm" type="password" autocomplete="new-password" minlength="8" required />
+    <button type="submit">Reset password</button>
+  </form>
+  <p class="muted"><a href="/sign-in?${escapeHtml(signedQuery)}">Back to sign in</a>.</p>`,
   );
 }
 

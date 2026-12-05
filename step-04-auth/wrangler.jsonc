@@ -25,6 +25,6 @@
     "zod/v4": "zod"
   },
   "secrets": {
-    "required": ["BETTER_AUTH_SECRET"]
+    "required": ["BETTER_AUTH_SECRET", "RESEND_API_KEY"]
   }
 }

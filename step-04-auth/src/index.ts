@@ -4,7 +4,7 @@ import { requireMcpAuth } from "@better-auth/mcp";
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import { createAuth } from "./auth";
 import type { Auth } from "./auth";
-import { consentPage, errorPage, signInPage, signUpPage } from "./pages";
+import { consentPage, errorPage, signInPage, signUpPage, forgotPasswordPage, resetPasswordPage } from "./pages";
 import { createServer } from "./server";
 import { contextFromAuthInfo } from "./server";
 import { resolveUserContext } from "./tenant";
@@ -33,6 +33,23 @@ export default {
     // Better Auth serves sign-up, sign-in, OAuth and the discovery documents
     // at the well-known paths. One handler covers all of them.
     if (url.pathname.startsWith("/api/auth/") || url.pathname.startsWith("/.well-known/")) {
+      // Authorization-server metadata: Better Auth serves it under its base
+      // path (/api/auth/.well-known/...), while clients look at the host root.
+      if (url.pathname === "/.well-known/oauth-authorization-server") {
+        const targetUrl = new URL("/api/auth" + url.pathname + url.search, request.url);
+        return auth.handler(new Request(targetUrl, request));
+      }
+      // The 401 from /mcp advertises this RFC 9728 path-suffixed resource
+      // metadata URL. Better Auth serves the same document only at the root
+      // /.well-known/oauth-protected-resource, so rewrite to that path rather
+      // than sending the client to a 404.
+      if (url.pathname === "/.well-known/oauth-protected-resource/mcp") {
+        const targetUrl = new URL(
+          "/.well-known/oauth-protected-resource" + url.search,
+          request.url,
+        );
+        return auth.handler(new Request(targetUrl, request));
+      }
       return auth.handler(request);
     }
 
@@ -46,6 +63,14 @@ export default {
 
     if (url.pathname === "/consent") {
       return handleConsent(request, auth, workerEnv);
+    }
+
+    if (url.pathname === "/forgot-password") {
+      return handleForgotPassword(request, auth, workerEnv);
+    }
+
+    if (url.pathname === "/reset-password") {
+      return handleResetPassword(request, auth, workerEnv);
     }
 
     if (url.pathname === "/mcp") {
@@ -75,14 +100,21 @@ async function handleMcp(request: Request, workerEnv: Env, auth: Auth): Promise<
 
       let userContext;
       try {
-        userContext = await resolveUserContext(workerEnv, userId);
+        // The token's `sid` claim names the session it was issued from. That
+        // session records which company the user chose when they connected.
+        const sessionId = typeof claims.sid === "string" ? claims.sid : null;
+        userContext = await resolveUserContext(workerEnv, userId, sessionId);
       } catch (error) {
-        // A user who was deleted after the token was issued, or a broken
-        // membership row, is refused rather than guessing a tenant.
+        // A user who was deleted after the token was issued, or a membership
+        // state that cannot be resolved to one company, is refused rather than
+        // guessing a tenant. Keep the reason in the logs: echoing database or
+        // membership details to the client would leak internals.
+        console.error("MCP tenant resolution failed", error);
         return Response.json(
           {
-            error: "invalid_token",
-            error_description: `Could not resolve the caller's company: ${String(error)}`,
+            error: "forbidden",
+            error_description:
+              "This account cannot be resolved to a company. Sign in again or ask your company admin.",
           },
           { status: 403 },
         );
@@ -351,6 +383,106 @@ async function handleConsent(request: Request, auth: Auth, env: Env): Promise<Re
   }
 
   return html(errorPage("Better Auth did not return a redirect after consent."), 500);
+}
+
+/** GET shows the form; POST requests a password reset email. */
+async function handleForgotPassword(
+  request: Request,
+  auth: Auth,
+  env: Env,
+): Promise<Response> {
+  const url = new URL(request.url);
+
+  if (request.method === "GET") {
+    return html(forgotPasswordPage(url.search.slice(1)));
+  }
+
+  if (request.method !== "POST") {
+    return new Response("Method not allowed", { status: 405 });
+  }
+
+  const form = await request.formData();
+  const email = String(form.get("email") ?? "").trim();
+  const oauthQuery = String(form.get("oauth_query") ?? "");
+
+  if (!email) {
+    return html(forgotPasswordPage(oauthQuery, "Enter your email address."), 400);
+  }
+
+  if (!sameOrigin(request)) {
+    return html(errorPage("This form must be submitted from this site."), 403);
+  }
+
+  // Always show the same success message regardless of whether the email exists
+  // (prevents email enumeration). The actual email is sent by Better Auth's
+  // sendResetPassword hook if the user exists.
+  const response = await postToAuth(auth, request, "/api/auth/forget-password", env.BETTER_AUTH_URL, {
+    email,
+    redirect_url: new URL("/reset-password", env.BETTER_AUTH_URL).toString(),
+    oauth_query: oauthQuery,
+  });
+
+  // Better Auth returns 200 even if the email doesn't exist (to prevent enumeration)
+  // We show a generic success message
+  return html(
+    forgotPasswordPage(
+      oauthQuery,
+      undefined,
+      "If an account with that email exists, you will receive a password reset link shortly.",
+    ),
+  );
+}
+
+/** GET shows the form; POST resets the password using the token from the email. */
+async function handleResetPassword(
+  request: Request,
+  auth: Auth,
+  env: Env,
+): Promise<Response> {
+  const url = new URL(request.url);
+
+  if (request.method === "GET") {
+    const token = url.searchParams.get("token") ?? "";
+    const signedQuery = url.search.slice(1);
+    if (!token) {
+      return html(errorPage("This reset link is missing its token. Request a new one."), 400);
+    }
+    return html(resetPasswordPage(signedQuery, token));
+  }
+
+  if (request.method !== "POST") {
+    return new Response("Method not allowed", { status: 405 });
+  }
+
+  const form = await request.formData();
+  const password = String(form.get("password") ?? "");
+  const confirm = String(form.get("confirm") ?? "");
+  const token = String(form.get("token") ?? "");
+  const oauthQuery = String(form.get("oauth_query") ?? "");
+
+  if (!password || !confirm) {
+    return html(resetPasswordPage(oauthQuery, token, "Enter and confirm your new password."), 400);
+  }
+
+  if (password !== confirm) {
+    return html(resetPasswordPage(oauthQuery, token, "Passwords do not match."), 400);
+  }
+
+  if (password.length < 8) {
+    return html(resetPasswordPage(oauthQuery, token, "Password must be at least 8 characters."), 400);
+  }
+
+  if (!sameOrigin(request)) {
+    return html(errorPage("This form must be submitted from this site."), 403);
+  }
+
+  const response = await postToAuth(auth, request, "/api/auth/reset-password", env.BETTER_AUTH_URL, {
+    password,
+    token,
+    oauth_query: oauthQuery,
+  });
+
+  return handleAuthResponse(response, oauthQuery, (q, e) => resetPasswordPage(q, token, e));
 }
 
 function html(body: string, status = 200): Response {

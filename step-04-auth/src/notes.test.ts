@@ -64,6 +64,31 @@ describe("per-user notes", () => {
   });
 });
 
+describe("admin delete across the company boundary", () => {
+  it("lets an admin delete a member's note in the same company", async () => {
+    const alice = user("org_admin_delete", "alice");
+    const boss = user("org_admin_delete", "boss", "admin");
+
+    const note = await createNote(env, alice, { title: "Old draft", body: "remove me" });
+
+    expect(await deleteNote(env, boss, note.id)).toBe(true);
+    expect(await getNote(env, alice, note.id)).toBeNull();
+  });
+
+  it("does not let an admin delete a note in another company", async () => {
+    const alice = user("org_admin_home_other", "alice");
+    const boss = user("org_admin_home", "boss", "admin");
+
+    const note = await createNote(env, alice, {
+      title: "Other company's note",
+      body: "must survive",
+    });
+
+    expect(await deleteNote(env, boss, note.id)).toBe(false);
+    expect(await getNote(env, alice, note.id)).not.toBeNull();
+  });
+});
+
 describe("admin-only tool", () => {
   it("allows an admin through the guard", () => {
     expect(() => assertAdmin(user("org_admin", "boss", "admin"))).not.toThrow();
