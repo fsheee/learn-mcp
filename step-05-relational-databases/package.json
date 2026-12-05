@@ -1,0 +1,38 @@
+{
+  "name": "learn-mcp-step-05",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "wrangler types && tsc",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate:local": "wrangler d1 migrations apply learn-mcp-step-05-auth --local",
+    "db:migrate": "wrangler d1 migrations apply learn-mcp-step-05-auth --remote",
+    "migrate": "tsx scripts/migrate.ts",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@better-auth/cimd": "^1.7.29",
+    "@better-auth/mcp": "^1.7.29",
+    "@better-auth/oauth-provider": "^1.7.29",
+    "@better-auth/sso": "^1.7.29",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "@neondatabase/serverless": "^0.10.4",
+    "agents": "^0.34.1",
+    "better-auth": "^1.7.29",
+    "drizzle-orm": "^0.45.4",
+    "resend": "^6.42.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.10.2",
+    "@types/node": "^26.6.11",
+    "drizzle-kit": "^0.31.11",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.170.0"
+  }
+}
