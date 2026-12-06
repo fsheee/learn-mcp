@@ -95,6 +95,9 @@ export type OrderDetail = Order & {
   }>;
 };
 
+/** Type for a Neon query result row (object mode, not array mode) */
+type NeonRow = Record<string, unknown>;
+
 /**
  * Lists customers for the current company with optional filtering.
  */
@@ -106,7 +109,7 @@ export async function listCustomers(
   const { limit = 20, offset = 0, tier, search } = input;
 
   // Build WHERE clause dynamically
-  const conditions = ['org_id = $1'];
+  const conditions: string[] = ['org_id = $1'];
   const params: unknown[] = [orgId];
   let paramIndex = 2;
 
@@ -125,24 +128,25 @@ export async function listCustomers(
   const whereClause = conditions.join(' AND ');
 
   // Count total
-  const countResult = await sql`
+  const countQuery = `
     SELECT COUNT(*)::int AS total
     FROM public.customer
-    WHERE ${sql.raw(whereClause)}
-  `.execute(params);
-
-  const total = (countResult.rows[0] as { total: number })?.total ?? 0;
+    WHERE ${whereClause}
+  `;
+  const countResult = await sql(countQuery, params);
+  const total = Number((countResult[0] as NeonRow)?.total ?? 0);
 
   // Fetch customers
-  const customersResult = await sql`
+  const selectQuery = `
     SELECT id, name, email, phone, city, tier, created_at
     FROM public.customer
-    WHERE ${sql.raw(whereClause)}
+    WHERE ${whereClause}
     ORDER BY name
     LIMIT $${paramIndex} OFFSET $${paramIndex + 1}
-  `.execute([...params, limit, offset]);
+  `;
+  const customersResult = await sql(selectQuery, [...params, limit, offset]);
 
-  const customers = (customersResult.rows as NeonRow[]).map((row) => ({
+  const customers = (customersResult as NeonRow[]).map((row) => ({
     id: row.id as string,
     name: row.name as string,
     email: row.email as string | null,
@@ -169,7 +173,7 @@ export async function getCustomer(
     WHERE id = ${input.customerId} AND org_id = ${orgId}
   `;
 
-  const row = result.rows[0] as NeonRow | undefined;
+  const row = (result as NeonRow[])[0];
   if (!row) return null;
 
   return {
@@ -193,7 +197,7 @@ export async function listProducts(
 ): Promise<{ products: Product[]; total: number }> {
   const { limit = 20, offset = 0, category, search } = input;
 
-  const conditions = ['org_id = $1'];
+  const conditions: string[] = ['org_id = $1'];
   const params: unknown[] = [orgId];
   let paramIndex = 2;
 
@@ -211,23 +215,24 @@ export async function listProducts(
 
   const whereClause = conditions.join(' AND ');
 
-  const countResult = await sql`
+  const countQuery = `
     SELECT COUNT(*)::int AS total
     FROM public.product
-    WHERE ${sql.raw(whereClause)}
-  `.execute(params);
+    WHERE ${whereClause}
+  `;
+  const countResult = await sql(countQuery, params);
+  const total = Number((countResult[0] as NeonRow)?.total ?? 0);
 
-  const total = (countResult.rows[0] as { total: number })?.total ?? 0;
-
-  const productsResult = await sql`
+  const selectQuery = `
     SELECT id, sku, name, category, price, created_at
     FROM public.product
-    WHERE ${sql.raw(whereClause)}
+    WHERE ${whereClause}
     ORDER BY name
     LIMIT $${paramIndex} OFFSET $${paramIndex + 1}
-  `.execute([...params, limit, offset]);
+  `;
+  const productsResult = await sql(selectQuery, [...params, limit, offset]);
 
-  const products = (productsResult.rows as NeonRow[]).map((row) => ({
+  const products = (productsResult as NeonRow[]).map((row) => ({
     id: row.id as string,
     sku: row.sku as string,
     name: row.name as string,
@@ -249,7 +254,7 @@ export async function listOrders(
 ): Promise<{ orders: Order[]; total: number }> {
   const { limit = 20, offset = 0, status, customerId, fromDate, toDate } = input;
 
-  const conditions = ['o.org_id = $1'];
+  const conditions: string[] = ['o.org_id = $1'];
   const params: unknown[] = [orgId];
   let paramIndex = 2;
 
@@ -279,15 +284,15 @@ export async function listOrders(
 
   const whereClause = conditions.join(' AND ');
 
-  const countResult = await sql`
+  const countQuery = `
     SELECT COUNT(*)::int AS total
     FROM public."order" o
-    WHERE ${sql.raw(whereClause)}
-  `.execute(params);
+    WHERE ${whereClause}
+  `;
+  const countResult = await sql(countQuery, params);
+  const total = Number((countResult[0] as NeonRow)?.total ?? 0);
 
-  const total = (countResult.rows[0] as { total: number })?.total ?? 0;
-
-  const ordersResult = await sql`
+  const selectQuery = `
     SELECT
       o.id,
       o.customer_id,
@@ -300,21 +305,22 @@ export async function listOrders(
     FROM public."order" o
     JOIN public.customer c ON c.id = o.customer_id
     LEFT JOIN public.order_item oi ON oi.order_id = o.id
-    WHERE ${sql.raw(whereClause)}
+    WHERE ${whereClause}
     GROUP BY o.id, o.customer_id, c.name, o.status, o.order_date, o.sales_rep
     ORDER BY o.order_date DESC
     LIMIT $${paramIndex} OFFSET $${paramIndex + 1}
-  `.execute([...params, limit, offset]);
+  `;
+  const ordersResult = await sql(selectQuery, [...params, limit, offset]);
 
-  const orders = (ordersResult.rows as NeonRow[]).map((row) => ({
+  const orders = (ordersResult as NeonRow[]).map((row) => ({
     id: row.id as string,
     customerId: row.customer_id as string,
     customerName: row.customer_name as string,
     status: row.status as string,
     orderDate: row.order_date as string,
     salesRep: row.sales_rep as string,
-    totalAmount: Number(row.total_amount),
-    itemCount: row.item_count as number,
+    totalAmount: Number(row.total_amount ?? 0),
+    itemCount: Number(row.item_count),
   }));
 
   return { orders, total };
@@ -346,7 +352,7 @@ export async function getOrder(
     GROUP BY o.id, o.customer_id, c.name, o.status, o.order_date, o.sales_rep
   `;
 
-  const orderRow = orderResult.rows[0] as NeonRow | undefined;
+  const orderRow = (orderResult as NeonRow[])[0];
   if (!orderRow) return null;
 
   // Get order items
@@ -365,7 +371,7 @@ export async function getOrder(
     ORDER BY oi.id
   `;
 
-  const items = (itemsResult.rows as NeonRow[]).map((row) => ({
+  const items = (itemsResult as NeonRow[]).map((row) => ({
     productId: row.product_id as string,
     productName: row.product_name as string,
     sku: row.sku as string,
@@ -382,11 +388,8 @@ export async function getOrder(
     status: orderRow.status as string,
     orderDate: orderRow.order_date as string,
     salesRep: orderRow.sales_rep as string,
-    totalAmount: Number(orderRow.total_amount),
+    totalAmount: Number(orderRow.total_amount ?? 0),
     itemCount: orderRow.item_count as number,
     items,
   };
 }
-
-/** Helper type for Neon result rows */
-type NeonRow = Record<string, unknown>;

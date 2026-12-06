@@ -10,6 +10,7 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate:local": "wrangler d1 migrations apply learn-mcp-step-05-auth --local",
     "db:migrate": "wrangler d1 migrations apply learn-mcp-step-05-auth --remote",
+    "db:migrate:neon": "tsx scripts/migrate.ts",
     "migrate": "tsx scripts/migrate.ts",
     "test": "vitest run"
   },
@@ -22,13 +23,17 @@
     "@neondatabase/serverless": "^0.10.4",
     "agents": "^0.34.1",
     "better-auth": "^1.7.29",
+    "dotenv": "^18.0.10",
     "drizzle-orm": "^0.45.4",
+    "pg": "^8.11.5",
     "resend": "^6.42.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.10.2",
     "@types/node": "^26.6.11",
+    "@types/pg": "^8.11.10",
+    "@types/ws": "^8.18.2",
     "drizzle-kit": "^0.31.11",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",

@@ -51,6 +51,9 @@ export interface BusinessAnswer {
   normalized: boolean; // true if using normalized tables, false if using staging.flat_sales
 }
 
+/** Type for a Neon query result row (object mode, not array mode) */
+type NeonRow = Record<string, unknown>;
+
 /**
  * Runs one of the 10 predefined business questions against the normalized schema.
  * All queries are parameterized and tenant-scoped (org_id).
@@ -61,14 +64,6 @@ export async function answerBusinessQuestion(
   input: AnswerBusinessQuestionInput
 ): Promise<BusinessAnswer> {
   const { question, limit = 10, fromDate, toDate } = input;
-
-  // Date filter fragment (reusable)
-  const dateFilter = (alias = 'o') => {
-    const parts: string[] = [];
-    if (fromDate) parts.push(`${alias}.order_date >= $${parts.length + 1}`);
-    if (toDate) parts.push(`${alias}.order_date <= $${parts.length + 1 + (fromDate ? 1 : 0)}`);
-    return parts.length > 0 ? ` AND ${parts.join(' AND ')}` : '';
-  };
 
   // Build params array for date filters
   const dateParams: unknown[] = [];
@@ -85,7 +80,7 @@ export async function answerBusinessQuestion(
           COALESCE(SUM(oi.quantity * oi.unit_price), 0)::numeric(12,2) AS revenue
         FROM public."order" o
         JOIN public.order_item oi ON oi.order_id = o.id
-        WHERE o.org_id = $1 ${dateFilter('o')}
+        WHERE o.org_id = $1 ${dateParams.length > 0 ? ` AND o.order_date >= $2${dateParams.length > 1 ? ' AND o.order_date <= $3' : ''}` : ''}
         GROUP BY DATE_TRUNC('month', o.order_date)
         ORDER BY month
       `,
@@ -103,7 +98,7 @@ export async function answerBusinessQuestion(
         FROM public.customer c
         JOIN public."order" o ON o.customer_id = c.id
         JOIN public.order_item oi ON oi.order_id = o.id
-        WHERE c.org_id = $1 ${dateFilter('o')}
+        WHERE c.org_id = $1 ${dateParams.length > 0 ? ` AND o.order_date >= $2${dateParams.length > 1 ? ' AND o.order_date <= $3' : ''}` : ''}
         GROUP BY c.id, c.name, c.tier
         ORDER BY total_revenue DESC
         LIMIT $${2 + dateParams.length}
@@ -123,7 +118,7 @@ export async function answerBusinessQuestion(
         FROM public.product p
         JOIN public.order_item oi ON oi.product_id = p.id
         JOIN public."order" o ON o.id = oi.order_id
-        WHERE p.org_id = $1 ${dateFilter('o')}
+        WHERE p.org_id = $1 ${dateParams.length > 0 ? ` AND o.order_date >= $2${dateParams.length > 1 ? ' AND o.order_date <= $3' : ''}` : ''}
         GROUP BY p.id, p.sku, p.name, p.category
         ORDER BY units_sold DESC
         LIMIT $${2 + dateParams.length}
@@ -141,7 +136,7 @@ export async function answerBusinessQuestion(
         FROM public.product p
         JOIN public.order_item oi ON oi.product_id = p.id
         JOIN public."order" o ON o.id = oi.order_id
-        WHERE p.org_id = $1 ${dateFilter('o')}
+        WHERE p.org_id = $1 ${dateParams.length > 0 ? ` AND o.order_date >= $2${dateParams.length > 1 ? ' AND o.order_date <= $3' : ''}` : ''}
         GROUP BY p.category
         ORDER BY revenue DESC
       `,
@@ -156,7 +151,7 @@ export async function answerBusinessQuestion(
           COALESCE(SUM(oi.quantity * oi.unit_price), 0)::numeric(12,2) AS revenue
         FROM public."order" o
         LEFT JOIN public.order_item oi ON oi.order_id = o.id
-        WHERE o.org_id = $1 ${dateFilter('o')}
+        WHERE o.org_id = $1 ${dateParams.length > 0 ? ` AND o.order_date >= $2${dateParams.length > 1 ? ' AND o.order_date <= $3' : ''}` : ''}
         GROUP BY o.status
         ORDER BY order_count DESC
       `,
@@ -172,7 +167,7 @@ export async function answerBusinessQuestion(
           (COALESCE(SUM(oi.quantity * oi.unit_price), 0) / NULLIF(COUNT(DISTINCT o.id), 0))::numeric(12,2) AS avg_order_value
         FROM public."order" o
         JOIN public.order_item oi ON oi.order_id = o.id
-        WHERE o.org_id = $1 ${dateFilter('o')}
+        WHERE o.org_id = $1 ${dateParams.length > 0 ? ` AND o.order_date >= $2${dateParams.length > 1 ? ' AND o.order_date <= $3' : ''}` : ''}
         GROUP BY DATE_TRUNC('month', o.order_date)
         ORDER BY month
       `,
@@ -189,7 +184,7 @@ export async function answerBusinessQuestion(
         FROM public.customer c
         LEFT JOIN public."order" o ON o.customer_id = c.id
         LEFT JOIN public.order_item oi ON oi.order_id = o.id
-        WHERE c.org_id = $1 ${dateFilter('o')}
+        WHERE c.org_id = $1 ${dateParams.length > 0 ? ` AND o.order_date >= $2${dateParams.length > 1 ? ' AND o.order_date <= $3' : ''}` : ''}
         GROUP BY c.tier
         ORDER BY
           CASE c.tier WHEN 'enterprise' THEN 1 WHEN 'premium' THEN 2 ELSE 3 END
@@ -206,7 +201,7 @@ export async function answerBusinessQuestion(
           (COALESCE(SUM(oi.quantity * oi.unit_price), 0) / NULLIF(COUNT(DISTINCT o.id), 0))::numeric(12,2) AS avg_order_value
         FROM public."order" o
         LEFT JOIN public.order_item oi ON oi.order_id = o.id
-        WHERE o.org_id = $1 ${dateFilter('o')}
+        WHERE o.org_id = $1 ${dateParams.length > 0 ? ` AND o.order_date >= $2${dateParams.length > 1 ? ' AND o.order_date <= $3' : ''}` : ''}
         GROUP BY o.sales_rep
         ORDER BY revenue DESC
       `,
@@ -219,7 +214,7 @@ export async function answerBusinessQuestion(
           DATE_TRUNC('month', o.order_date)::date AS month,
           COUNT(DISTINCT o.id)::int AS order_count
         FROM public."order" o
-        WHERE o.org_id = $1 ${dateFilter('o')}
+        WHERE o.org_id = $1 ${dateParams.length > 0 ? ` AND o.order_date >= $2${dateParams.length > 1 ? ' AND o.order_date <= $3' : ''}` : ''}
         GROUP BY DATE_TRUNC('month', o.order_date)
         ORDER BY month
       `,
@@ -237,11 +232,11 @@ export async function answerBusinessQuestion(
         FROM public.product p
         JOIN public.order_item oi ON oi.product_id = p.id
         JOIN public."order" o ON o.id = oi.order_id
-        WHERE p.org_id = $1 ${dateFilter('o')}
+        WHERE p.org_id = $1 ${dateParams.length > 0 ? ` AND o.order_date >= $2${dateParams.length > 1 ? ' AND o.order_date <= $3' : ''}` : ''}
         ORDER BY p.sku, o.order_date
-        LIMIT $${2 + dateParams.length}
+        LIMIT 100
       `,
-      params: [orgId, ...dateParams, 100], // cap at 100 rows for price history
+      params: [orgId, ...dateParams],
     },
   };
 
@@ -250,17 +245,17 @@ export async function answerBusinessQuestion(
     throw new Error(`Unknown question: ${question}`);
   }
 
-  // Execute the query
-  const result = await sql.query(q.query, q.params);
+  // Execute the query using sql(query, params) which returns a NeonResult
+  const result = await sql(q.query, q.params);
 
-  // Get column names from result
-  const columns = result.fields?.map((f) => f.name) ?? [];
+  // Get column names from result (Neon returns array of objects, columns are keys of first row)
+  const columns = result.length > 0 ? Object.keys(result[0]) : [];
 
   return {
     question,
     description: q.description,
     columns,
-    rows: result.rows as Array<Record<string, unknown>>,
+    rows: (result as NeonRow[]).map((row) => row as Record<string, unknown>),
     query: q.query,
     normalized: true,
   };
@@ -344,14 +339,14 @@ export async function compareDesigns(
     throw new Error(`Question not supported for comparison: ${question}`);
   }
 
-  const denormResult = await sql.query(dq.query, dq.params);
-  const denormalizedColumns = denormResult.fields?.map((f) => f.name) ?? [];
+  const denormResult = await sql(dq.query, dq.params);
+  const denormalizedColumns = denormResult.length > 0 ? Object.keys(denormResult[0]) : [];
 
   const denormalized: BusinessAnswer = {
     question,
     description: dq.description,
     columns: denormalizedColumns,
-    rows: denormResult.rows as Array<Record<string, unknown>>,
+    rows: (denormResult as NeonRow[]).map((row) => row as Record<string, unknown>),
     query: dq.query,
     normalized: false,
   };
@@ -412,7 +407,9 @@ function detectAnomalies(
       const denorm = denormProducts.get(sku);
       if (denorm && (sku === 'WIDGET-001' || sku === 'WIDGET-002')) {
         // Check if prices differ in denormalized
-        const prices = new Set(denormRows.filter(r => r.sku === sku).map(r => r.revenue / r.units_sold));
+        const prices = new Set(
+          denormRows.filter((r) => r.sku === sku).map((r) => Number(r.revenue) / Number(r.units_sold))
+        );
         if (prices.size > 1) {
           anomalies.push(
             `${sku} (${norm.product_name}) has multiple prices in flat_sales (e.g., 99.99 and 109.99) — update anomaly: price changes not propagated to old rows`
@@ -437,6 +434,3 @@ function detectAnomalies(
 
   return anomalies;
 }
-
-/** Helper type for Neon result rows */
-type NeonRow = Record<string, unknown>;
