@@ -1,0 +1,37 @@
+
+{
+  "name": "learn-mcp-step-06",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-06",
+  "kv_namespaces": [],
+  "hyperdrive": [
+    {
+      "binding": "HYPERDRIVE",
+      "id": "5871c508d341427e88c6f5ffb29a4d11"
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "AUTH_D1",
+      "database_name": "learn-mcp-step-06-auth",
+      "database_id": "0bcbc771-6232-4750-b44c-c38258f6f6aa",
+      // D1's auth migrations live in their own folder; migrations/ holds the
+      // Neon Postgres files, which are not SQLite.
+      "migrations_dir": "migrations/d1"
+    }
+  ],
+  "vars": {
+    "BETTER_AUTH_URL": "https://learn-mcp-step-06.fsheekhi.workers.dev"
+  },
+  "alias": {
+    "zod/v4": "zod"
+  },
+  "secrets": {
+    
+    "required": [
+      "BETTER_AUTH_SECRET",
+      "RESEND_API_KEY",
+      "DATABASE_URL"
+    ]
+  }
+}

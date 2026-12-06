@@ -15,6 +15,7 @@ CREATE TABLE app_user (
   id            TEXT NOT NULL,
   company_id    TEXT NOT NULL REFERENCES company(id),
   email         TEXT NOT NULL,
+  name          TEXT NOT NULL,
   role          TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('member', 'admin')),
   created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
