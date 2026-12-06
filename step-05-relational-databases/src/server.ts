@@ -86,7 +86,7 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
             : result.tables
                 .map(
                   (t) =>
-                    `Table: ${t.name}\n` +
+                    `Table: ${t.schema}.${t.name}\n` +
                     `  Type: ${t.type}\n` +
                     `  Columns: ${t.columns.length}\n` +
                     `  Foreign keys: ${t.foreignKeys.length}\n` +
@@ -243,9 +243,9 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
     "get_customer",
     {
       description:
-        "Get a single customer by ID (must belong to your company). Returns full customer details.",
+        "Get a single customer by its numeric ID (must belong to your company). Returns full customer details.",
       inputSchema: z.object({
-        customerId: z.string().uuid(),
+        customerId: z.string().regex(/^\d+$/, 'Use the numeric customer ID returned by list_customers'),
       }),
       annotations: { readOnlyHint: true },
     },
@@ -339,7 +339,7 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
         limit: z.number().int().positive().max(100).default(20).optional(),
         offset: z.number().int().min(0).default(0).optional(),
         status: z.enum(['confirmed', 'shipped', 'cancelled']).optional(),
-        customerId: z.string().uuid().optional(),
+        customerId: z.string().regex(/^\d+$/, 'Use the numeric customer ID returned by list_customers').optional(),
         fromDate: z.string().datetime().optional(),
         toDate: z.string().datetime().optional(),
       }),
@@ -378,9 +378,9 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
     "get_order",
     {
       description:
-        "Get a single order with all line items (must belong to your company). Returns order header and items.",
+        "Get a single order by its numeric ID with all line items (must belong to your company). Returns order header and items.",
       inputSchema: z.object({
-        orderId: z.string().uuid(),
+        orderId: z.string().regex(/^\d+$/, 'Use the numeric order ID returned by list_orders'),
       }),
       annotations: { readOnlyHint: true },
     },

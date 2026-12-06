@@ -48,7 +48,7 @@ CREATE TABLE staging.flat_sales (
 );
 ```
 
-**Sample data:** 31 rows spanning 12 months for `org_demo`, with intentional anomalies.
+**Sample data:** 36 rows (31 orders) spanning 12 months for `org_demo`, with intentional anomalies.
 
 ---
 
@@ -63,7 +63,7 @@ CREATE TABLE staging.flat_sales (
 | `customer_name`, `customer_email`, `customer_city`, `customer_tier` | Repeated on every order line for the same customer |
 | `product_sku`, `product_name`, `product_category`, `product_price` | Repeated on every order line for the same product |
 
-**Migration:** `migrations/0002_1nf_atomic_values.sql` (educational — shows the step)
+**Migration:** `migrations/0002_1nf_atomic_values.sql` (applied: creates the 1NF tables)
 
 ```sql
 -- Companies (tenants) — one row per company, org_id is the primary key
@@ -190,7 +190,7 @@ CREATE INDEX idx_product_active ON product(company_id, is_active);
 - An `order` table with PK `(company_id, id)` would have columns like `customer_name`, `customer_email` that depend only on `customer_id` (part of the FK, not the full PK)
 - `product_name`, `product_price` would depend only on `product_id`
 
-**Migration:** `migrations/0003_2nf_no_partial_dependencies.sql` (educational — shows the step)
+**Migration:** `migrations/0003_2nf_no_partial_dependencies.sql` (applied: creates the 2NF order tables)
 
 ```sql
 -- Orders — one row per order header
@@ -344,7 +344,7 @@ CREATE INDEX idx_order_item_product ON order_item(product_id);
 | `customer` | `address` JSONB → could have city/state/country tables | Kept as JSONB for simplicity (address is a value object) |
 | `"order"` | `total_amount` derivable from `order_item` | Kept as denormalized cache (updated by application) |
 
-**Migration:** `migrations/0004_3nf_no_transitive_dependencies.sql` (educational — shows the step)
+**Migration:** `migrations/0004_3nf_no_transitive_dependencies.sql` (applied: adds categories, triggers and the seed function)
 
 ```sql
 -- Categories — extract category from product (transitive dependency)
@@ -466,9 +466,9 @@ GRANT EXECUTE ON FUNCTION seed_demo_data_for_company(TEXT, TEXT) TO PUBLIC;
 
 ---
 
-## Final Schema (Applied via `migrations/0001_initial_schema.sql`)
+## Final Schema (Applied via `migrations/0002`–`0004`)
 
-The final production schema combines all three normal forms. Note: `0001_initial_schema.sql` was applied first and contains the complete 3NF schema in a single migration. The intermediate migrations above (0002, 0003, 0004) are educational artifacts showing the step-by-step process.
+The applied migration chain builds the schema one normal form at a time: `0002` (1NF), `0003` (2NF) and `0004` (3NF). An earlier one-shot `0001_initial_schema.sql` was removed: it created the same tables before this chain and used simple `id` keys instead of the company-in-every-key design this step teaches.
 
 ### Tables with `company_id` in Every Key
 
@@ -649,10 +649,9 @@ This gives them their own copy of categories, products, and customers — scoped
 
 | File | Purpose |
 |------|---------|
-| `migrations/0000_staging_flat_sales.sql` | Denormalized starting table with 31 rows of anomalies |
-| `migrations/0001_initial_schema.sql` | **Production migration** — complete 3NF schema in one file (applied) |
-| `migrations/0002_1nf_atomic_values.sql` | Educational: 1NF step |
-| `migrations/0003_2nf_no_partial_dependencies.sql` | Educational: 2NF step |
-| `migrations/0004_3nf_no_transitive_dependencies.sql` | Educational: 3NF step + seed function |
+| `migrations/0000_staging_flat_sales.sql` | Denormalized starting table with 36 rows of anomalies |
+| `migrations/0002_1nf_atomic_values.sql` | 1NF: company, app_user, customer and product (applied) |
+| `migrations/0003_2nf_no_partial_dependencies.sql` | 2NF: order and order_item (applied) |
+| `migrations/0004_3nf_no_transitive_dependencies.sql` | 3NF: category table, triggers and seed function (applied) |
 | `docs/relational-concepts.md` | Conceptual guide: tables, rows, PKs, FKs with this schema |
 | `NOTES.md` | **This file** — normalization walkthrough with Mermaid ER diagram |

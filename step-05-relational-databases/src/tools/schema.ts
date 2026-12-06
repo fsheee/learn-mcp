@@ -79,6 +79,7 @@ export async function describeSchema(
 ): Promise<{
   tables: Array<{
     name: string;
+    schema: string;
     type: 'BASE TABLE' | 'VIEW';
     columns: Array<{ name: string; dataType: string; isNullable: boolean; default: string | null }>;
     foreignKeys: Array<{ column: string; referencesTable: string; referencesColumn: string }>;
@@ -87,31 +88,40 @@ export async function describeSchema(
   tablesList: string[];
 }> {
   try {
-    // Query information_schema for all tables in public schema
+    // Only the two schemas this step owns. Without the filter Postgres also
+    // returns the pg_catalog and information_schema system tables.
     const tablesResult = await sql`
-      SELECT table_name, table_type, table_schema
+      SELECT table_schema, table_name, table_type
       FROM information_schema.tables
       WHERE table_type = 'BASE TABLE'
-      ORDER BY table_name
+        AND table_schema IN ('public', 'staging')
+      ORDER BY table_schema, table_name
     `;
 
-    const tablesList = (tablesResult as NeonRow[]).map((r) => r.table_name as string);
+    const tableRows = tablesResult as NeonRow[];
+    // Qualified names make the schema visible: "public.customer", "staging.flat_sales".
+    const tablesList = tableRows.map((r) => `${r.table_schema as string}.${r.table_name as string}`);
 
     // Build detailed info for each table
     const tablesDetails: Array<{
       name: string;
+      schema: string;
       type: 'BASE TABLE' | 'VIEW';
       columns: Array<{ name: string; dataType: string; isNullable: boolean; default: string | null }>;
       foreignKeys: Array<{ column: string; referencesTable: string; referencesColumn: string }>;
       indexes: Array<{ name: string; column: string; unique: boolean }>;
     }> = [];
 
-    for (const tableName of tablesList) {
+    for (const row of tableRows) {
+      const schemaName = row.table_schema as string;
+      const tableName = row.table_name as string;
+
       // Columns
       const columnsResult = await sql`
         SELECT column_name, data_type, is_nullable, column_default, ordinal_position
         FROM information_schema.columns
-        WHERE table_name = ${tableName}
+        WHERE table_schema = ${schemaName}
+          AND table_name = ${tableName}
         ORDER BY ordinal_position
       `;
 
@@ -122,15 +132,29 @@ export async function describeSchema(
         default: c.column_default as string | null,
       }));
 
-      // Foreign keys
+      // Foreign keys. The referenced side is the constraint's unique
+      // constraint (not key_column_usage.referenced_*, which Postgres does
+      // not provide), matched by position so composite FKs line up.
       const fksResult = await sql`
-        SELECT kcu.column_name, kcu.referenced_table_name, kcu.referenced_column_name
+        SELECT
+          kcu.column_name,
+          ccu.table_name AS referenced_table_name,
+          ccu.column_name AS referenced_column_name
         FROM information_schema.table_constraints AS tc
         JOIN information_schema.key_column_usage AS kcu
-          ON tc.constraint_name = kcu.constraint_name
-         AND tc.table_schema = kcu.table_schema
+          ON kcu.constraint_name = tc.constraint_name
+         AND kcu.constraint_schema = tc.constraint_schema
+        JOIN information_schema.referential_constraints AS rc
+          ON rc.constraint_name = tc.constraint_name
+         AND rc.constraint_schema = tc.constraint_schema
+        JOIN information_schema.key_column_usage AS ccu
+          ON ccu.constraint_name = rc.unique_constraint_name
+         AND ccu.constraint_schema = rc.unique_constraint_schema
+         AND ccu.ordinal_position = kcu.position_in_unique_constraint
         WHERE tc.constraint_type = 'FOREIGN KEY'
+          AND tc.table_schema = ${schemaName}
           AND tc.table_name = ${tableName}
+        ORDER BY kcu.ordinal_position
       `;
 
       const foreignKeys = (fksResult as NeonRow[]).map((fk) => ({
@@ -139,23 +163,35 @@ export async function describeSchema(
         referencesColumn: fk.referenced_column_name as string,
       }));
 
-      // Indexes (only non-system, useful ones)
+      // Indexes. information_schema.statistics is a MySQL view, not Postgres,
+      // so read pg_index and expand its column list one row per column.
       const indexesResult = await sql`
-        SELECT index_name, column_name, non_unique
-        FROM information_schema.statistics
-        WHERE table_name = ${tableName}
-        ORDER BY index_name, ordinal_position
+        SELECT
+          idx.relname AS index_name,
+          att.attname AS column_name,
+          ix.indisunique AS is_unique
+        FROM pg_index AS ix
+        JOIN pg_class AS tbl ON tbl.oid = ix.indrelid
+        JOIN pg_namespace AS ns ON ns.oid = tbl.relnamespace
+        JOIN pg_class AS idx ON idx.oid = ix.indexrelid
+        JOIN LATERAL unnest(ix.indkey::smallint[]) WITH ORDINALITY AS cols(attnum, ord)
+          ON TRUE
+        JOIN pg_attribute AS att ON att.attrelid = tbl.oid AND att.attnum = cols.attnum
+        WHERE ns.nspname = ${schemaName}
+          AND tbl.relname = ${tableName}
+        ORDER BY idx.relname, cols.ord
       `;
 
       const indexes = (indexesResult as NeonRow[]).map((idx) => ({
         name: idx.index_name as string,
         column: idx.column_name as string,
-        unique: idx.non_unique === 'false',
+        unique: idx.is_unique === true,
       }));
 
       tablesDetails.push({
         name: tableName,
-        type: 'BASE TABLE', // We only query BASE TABLE above
+        schema: schemaName,
+        type: 'BASE TABLE',
         columns,
         foreignKeys,
         indexes,
@@ -171,20 +207,25 @@ export async function describeSchema(
 }
 
 /**
- * Result of list_tables: simple table names list.
+ * Result of list_tables: schema-qualified table names.
+ *
+ * Returns empty arrays (never errors) so the MCP handler never crashes.
  */
 export async function listTables(
   sql: NeonQueryFunction<false, false>,
 ): Promise<{ tables: string[]; success: boolean }> {
   try {
     const tablesResult = await sql`
-      SELECT table_name
+      SELECT table_schema, table_name
       FROM information_schema.tables
       WHERE table_type = 'BASE TABLE'
-      ORDER BY table_name
+        AND table_schema IN ('public', 'staging')
+      ORDER BY table_schema, table_name
     `;
 
-    const tables = (tablesResult as NeonRow[]).map((r) => r.table_name as string);
+    const tables = (tablesResult as NeonRow[]).map(
+      (r) => `${r.table_schema as string}.${r.table_name as string}`,
+    );
     return { tables, success: true };
   } catch (error) {
     console.error('list_tables error:', error);

@@ -95,7 +95,7 @@ BEGIN
   -- Ensure user exists in this company
   INSERT INTO app_user (id, company_id, email, name, role)
   VALUES (p_user_id, p_company_id, 'me@example.com', 'Me', 'admin')
-  ON CONFLICT (id) DO NOTHING;
+  ON CONFLICT (company_id, id) DO NOTHING;
 
   -- Copy categories
   FOR v_category_id IN

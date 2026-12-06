@@ -12,13 +12,15 @@ CREATE TABLE company (
 
 -- Users -- business-scoped, FK includes org_id
 CREATE TABLE app_user (
-  id            TEXT PRIMARY KEY,
+  id            TEXT NOT NULL,
   company_id    TEXT NOT NULL REFERENCES company(id),
   email         TEXT NOT NULL,
   name          TEXT NOT NULL,
   role          TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('member', 'admin')),
   created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  -- Company in every key: the 2NF migration references app_user(company_id, id).
+  PRIMARY KEY (company_id, id)
 );
 
 -- Customers -- one row per customer, org_id in PK and FKs
@@ -66,7 +68,7 @@ INSERT INTO app_user (id, company_id, email, name, role) VALUES
   ('user_dave', 'org_demo', 'dave@stockroom.com', 'Dave Miller', 'member'),
   ('user_eve', 'org_demo', 'eve@stockroom.com', 'Eve Brown', 'member'),
   ('user_frank', 'org_demo', 'frank@stockroom.com', 'Frank Lee', 'member')
-ON CONFLICT (id) DO NOTHING;
+ON CONFLICT (company_id, id) DO NOTHING;
 
 -- 1NF: Extract distinct customers from flat_sales (deduplicate by name+email+company)
 -- Each customer gets one row with stable surrogate key (id) + company_id in PK

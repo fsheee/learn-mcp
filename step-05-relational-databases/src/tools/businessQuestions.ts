@@ -56,7 +56,7 @@ type NeonRow = Record<string, unknown>;
 
 /**
  * Runs one of the 10 predefined business questions against the normalized schema.
- * All queries are parameterized and tenant-scoped (org_id).
+ * All queries are parameterized and tenant-scoped on `company_id`.
  */
 export async function answerBusinessQuestion(
   sql: NeonQueryFunction<false, false>,
@@ -70,18 +70,28 @@ export async function answerBusinessQuestion(
   if (fromDate) dateParams.push(fromDate);
   if (toDate) dateParams.push(toDate);
 
-  // Parameterized queries for each question (normalized tables)
+  // Date filters are always $2 and $3 when present, whichever question uses
+  // them. Keeping that numbering in one place avoids placeholder mistakes.
+  const dateFilter = (column: string): string => {
+    if (dateParams.length === 0) return '';
+    if (dateParams.length === 1) return ` AND ${column} >= $2`;
+    return ` AND ${column} >= $2 AND ${column} <= $3`;
+  };
+
+  // Parameterized queries for each question (normalized tables).
+  // Joins include company_id so a row can never match another company's row,
+  // and every ORDER BY/LIMIT placeholder is numbered after the date params.
   const queries: Record<string, { description: string; query: string; params: unknown[] }> = {
     monthly_revenue: {
       description: 'Total revenue grouped by month for the current company',
       query: `
         SELECT
-          DATE_TRUNC('month', o.order_date)::date AS month,
+          DATE_TRUNC('month', o.ordered_at)::date AS month,
           COALESCE(SUM(oi.quantity * oi.unit_price), 0)::numeric(12,2) AS revenue
         FROM public."order" o
-        JOIN public.order_item oi ON oi.order_id = o.id
-        WHERE o.org_id = $1 ${dateParams.length > 0 ? ` AND o.order_date >= $2${dateParams.length > 1 ? ' AND o.order_date <= $3' : ''}` : ''}
-        GROUP BY DATE_TRUNC('month', o.order_date)
+        JOIN public.order_item oi ON oi.company_id = o.company_id AND oi.order_id = o.id
+        WHERE o.company_id = $1${dateFilter('o.ordered_at')}
+        GROUP BY DATE_TRUNC('month', o.ordered_at)
         ORDER BY month
       `,
       params: [orgId, ...dateParams],
@@ -96,10 +106,10 @@ export async function answerBusinessQuestion(
           COALESCE(SUM(oi.quantity * oi.unit_price), 0)::numeric(12,2) AS total_revenue,
           COUNT(DISTINCT o.id)::int AS order_count
         FROM public.customer c
-        JOIN public."order" o ON o.customer_id = c.id
-        JOIN public.order_item oi ON oi.order_id = o.id
-        WHERE c.org_id = $1 ${dateParams.length > 0 ? ` AND o.order_date >= $2${dateParams.length > 1 ? ' AND o.order_date <= $3' : ''}` : ''}
-        GROUP BY c.id, c.name, c.tier
+        JOIN public."order" o ON o.company_id = c.company_id AND o.customer_id = c.id
+        JOIN public.order_item oi ON oi.company_id = o.company_id AND oi.order_id = o.id
+        WHERE c.company_id = $1${dateFilter('o.ordered_at')}
+        GROUP BY c.company_id, c.id, c.name, c.tier
         ORDER BY total_revenue DESC
         LIMIT $${2 + dateParams.length}
       `,
@@ -116,10 +126,10 @@ export async function answerBusinessQuestion(
           SUM(oi.quantity)::int AS units_sold,
           COALESCE(SUM(oi.quantity * oi.unit_price), 0)::numeric(12,2) AS revenue
         FROM public.product p
-        JOIN public.order_item oi ON oi.product_id = p.id
-        JOIN public."order" o ON o.id = oi.order_id
-        WHERE p.org_id = $1 ${dateParams.length > 0 ? ` AND o.order_date >= $2${dateParams.length > 1 ? ' AND o.order_date <= $3' : ''}` : ''}
-        GROUP BY p.id, p.sku, p.name, p.category
+        JOIN public.order_item oi ON oi.company_id = p.company_id AND oi.product_id = p.id
+        JOIN public."order" o ON o.company_id = oi.company_id AND o.id = oi.order_id
+        WHERE p.company_id = $1${dateFilter('o.ordered_at')}
+        GROUP BY p.company_id, p.id, p.sku, p.name, p.category
         ORDER BY units_sold DESC
         LIMIT $${2 + dateParams.length}
       `,
@@ -134,9 +144,9 @@ export async function answerBusinessQuestion(
           SUM(oi.quantity)::int AS units_sold,
           COUNT(DISTINCT p.id)::int AS product_count
         FROM public.product p
-        JOIN public.order_item oi ON oi.product_id = p.id
-        JOIN public."order" o ON o.id = oi.order_id
-        WHERE p.org_id = $1 ${dateParams.length > 0 ? ` AND o.order_date >= $2${dateParams.length > 1 ? ' AND o.order_date <= $3' : ''}` : ''}
+        JOIN public.order_item oi ON oi.company_id = p.company_id AND oi.product_id = p.id
+        JOIN public."order" o ON o.company_id = oi.company_id AND o.id = oi.order_id
+        WHERE p.company_id = $1${dateFilter('o.ordered_at')}
         GROUP BY p.category
         ORDER BY revenue DESC
       `,
@@ -150,8 +160,8 @@ export async function answerBusinessQuestion(
           COUNT(DISTINCT o.id)::int AS order_count,
           COALESCE(SUM(oi.quantity * oi.unit_price), 0)::numeric(12,2) AS revenue
         FROM public."order" o
-        LEFT JOIN public.order_item oi ON oi.order_id = o.id
-        WHERE o.org_id = $1 ${dateParams.length > 0 ? ` AND o.order_date >= $2${dateParams.length > 1 ? ' AND o.order_date <= $3' : ''}` : ''}
+        LEFT JOIN public.order_item oi ON oi.company_id = o.company_id AND oi.order_id = o.id
+        WHERE o.company_id = $1${dateFilter('o.ordered_at')}
         GROUP BY o.status
         ORDER BY order_count DESC
       `,
@@ -161,14 +171,14 @@ export async function answerBusinessQuestion(
       description: 'Average order value per month for the current company',
       query: `
         SELECT
-          DATE_TRUNC('month', o.order_date)::date AS month,
+          DATE_TRUNC('month', o.ordered_at)::date AS month,
           COUNT(DISTINCT o.id)::int AS order_count,
           COALESCE(SUM(oi.quantity * oi.unit_price), 0)::numeric(12,2) AS total_revenue,
           (COALESCE(SUM(oi.quantity * oi.unit_price), 0) / NULLIF(COUNT(DISTINCT o.id), 0))::numeric(12,2) AS avg_order_value
         FROM public."order" o
-        JOIN public.order_item oi ON oi.order_id = o.id
-        WHERE o.org_id = $1 ${dateParams.length > 0 ? ` AND o.order_date >= $2${dateParams.length > 1 ? ' AND o.order_date <= $3' : ''}` : ''}
-        GROUP BY DATE_TRUNC('month', o.order_date)
+        JOIN public.order_item oi ON oi.company_id = o.company_id AND oi.order_id = o.id
+        WHERE o.company_id = $1${dateFilter('o.ordered_at')}
+        GROUP BY DATE_TRUNC('month', o.ordered_at)
         ORDER BY month
       `,
       params: [orgId, ...dateParams],
@@ -182,9 +192,11 @@ export async function answerBusinessQuestion(
           COUNT(DISTINCT o.id)::int AS order_count,
           COALESCE(SUM(oi.quantity * oi.unit_price), 0)::numeric(12,2) AS revenue
         FROM public.customer c
-        LEFT JOIN public."order" o ON o.customer_id = c.id
-        LEFT JOIN public.order_item oi ON oi.order_id = o.id
-        WHERE c.org_id = $1 ${dateParams.length > 0 ? ` AND o.order_date >= $2${dateParams.length > 1 ? ' AND o.order_date <= $3' : ''}` : ''}
+        LEFT JOIN public."order" o
+          ON o.company_id = c.company_id AND o.customer_id = c.id${dateFilter('o.ordered_at')}
+        LEFT JOIN public.order_item oi
+          ON oi.company_id = o.company_id AND oi.order_id = o.id
+        WHERE c.company_id = $1
         GROUP BY c.tier
         ORDER BY
           CASE c.tier WHEN 'enterprise' THEN 1 WHEN 'premium' THEN 2 ELSE 3 END
@@ -195,14 +207,15 @@ export async function answerBusinessQuestion(
       description: 'Sales rep performance: orders, revenue, and average order value for the current company',
       query: `
         SELECT
-          o.sales_rep,
+          u.name AS sales_rep,
           COUNT(DISTINCT o.id)::int AS order_count,
           COALESCE(SUM(oi.quantity * oi.unit_price), 0)::numeric(12,2) AS revenue,
           (COALESCE(SUM(oi.quantity * oi.unit_price), 0) / NULLIF(COUNT(DISTINCT o.id), 0))::numeric(12,2) AS avg_order_value
         FROM public."order" o
-        LEFT JOIN public.order_item oi ON oi.order_id = o.id
-        WHERE o.org_id = $1 ${dateParams.length > 0 ? ` AND o.order_date >= $2${dateParams.length > 1 ? ' AND o.order_date <= $3' : ''}` : ''}
-        GROUP BY o.sales_rep
+        JOIN public.app_user u ON u.company_id = o.company_id AND u.id = o.user_id
+        LEFT JOIN public.order_item oi ON oi.company_id = o.company_id AND oi.order_id = o.id
+        WHERE o.company_id = $1${dateFilter('o.ordered_at')}
+        GROUP BY u.id, u.name
         ORDER BY revenue DESC
       `,
       params: [orgId, ...dateParams],
@@ -211,11 +224,11 @@ export async function answerBusinessQuestion(
       description: 'Order count per month for the current company',
       query: `
         SELECT
-          DATE_TRUNC('month', o.order_date)::date AS month,
+          DATE_TRUNC('month', o.ordered_at)::date AS month,
           COUNT(DISTINCT o.id)::int AS order_count
         FROM public."order" o
-        WHERE o.org_id = $1 ${dateParams.length > 0 ? ` AND o.order_date >= $2${dateParams.length > 1 ? ' AND o.order_date <= $3' : ''}` : ''}
-        GROUP BY DATE_TRUNC('month', o.order_date)
+        WHERE o.company_id = $1${dateFilter('o.ordered_at')}
+        GROUP BY DATE_TRUNC('month', o.ordered_at)
         ORDER BY month
       `,
       params: [orgId, ...dateParams],
@@ -227,13 +240,13 @@ export async function answerBusinessQuestion(
           p.sku,
           p.name AS product_name,
           oi.unit_price,
-          o.order_date,
+          o.ordered_at AS order_date,
           o.id AS order_id
         FROM public.product p
-        JOIN public.order_item oi ON oi.product_id = p.id
-        JOIN public."order" o ON o.id = oi.order_id
-        WHERE p.org_id = $1 ${dateParams.length > 0 ? ` AND o.order_date >= $2${dateParams.length > 1 ? ' AND o.order_date <= $3' : ''}` : ''}
-        ORDER BY p.sku, o.order_date
+        JOIN public.order_item oi ON oi.company_id = p.company_id AND oi.product_id = p.id
+        JOIN public."order" o ON o.company_id = oi.company_id AND o.id = oi.order_id
+        WHERE p.company_id = $1${dateFilter('o.ordered_at')}
+        ORDER BY p.sku, o.ordered_at
         LIMIT 100
       `,
       params: [orgId, ...dateParams],

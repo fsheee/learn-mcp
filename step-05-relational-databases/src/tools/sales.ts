@@ -1,7 +1,8 @@
 /**
  * Sales data tools for the Stockroom sales server.
- * All tools are tenant-scoped: they only return data for the caller's company (orgId).
- * Uses the Neon client with RLS-ready queries (org_id in WHERE clause).
+ * All tools are tenant-scoped: they only return data for the caller's company.
+ * The applied schema names the tenant column `company_id` and uses BIGINT ids,
+ * so every query filters and joins on `company_id` and validates numeric ids.
  */
 
 import { z } from 'zod';
@@ -23,7 +24,8 @@ export const listCustomersSchema = z.object({
 export type ListCustomersInput = z.infer<typeof listCustomersSchema>;
 
 export const getCustomerSchema = z.object({
-  customerId: z.string().uuid(),
+  // customer.id is BIGSERIAL, so the tool accepts the numeric ID it returned.
+  customerId: z.string().regex(/^\d+$/, 'Use the numeric customer ID returned by list_customers'),
 });
 
 export type GetCustomerInput = z.infer<typeof getCustomerSchema>;
@@ -39,7 +41,7 @@ export type ListProductsInput = z.infer<typeof listProductsSchema>;
 export const listOrdersSchema = z.object({
   ...paginationSchema.shape,
   status: z.enum(['confirmed', 'shipped', 'cancelled']).optional(),
-  customerId: z.string().uuid().optional(),
+  customerId: z.string().regex(/^\d+$/, 'Use the numeric customer ID returned by list_customers').optional(),
   fromDate: z.string().datetime().optional(),
   toDate: z.string().datetime().optional(),
 });
@@ -47,7 +49,8 @@ export const listOrdersSchema = z.object({
 export type ListOrdersInput = z.infer<typeof listOrdersSchema>;
 
 export const getOrderSchema = z.object({
-  orderId: z.string().uuid(),
+  // order.id is BIGSERIAL, so the tool accepts the numeric ID it returned.
+  orderId: z.string().regex(/^\d+$/, 'Use the numeric order ID returned by list_orders'),
 });
 
 export type GetOrderInput = z.infer<typeof getOrderSchema>;
@@ -109,7 +112,7 @@ export async function listCustomers(
   const { limit = 20, offset = 0, tier, search } = input;
 
   // Build WHERE clause dynamically
-  const conditions: string[] = ['org_id = $1'];
+  const conditions: string[] = ['company_id = $1'];
   const params: unknown[] = [orgId];
   let paramIndex = 2;
 
@@ -138,7 +141,7 @@ export async function listCustomers(
 
   // Fetch customers
   const selectQuery = `
-    SELECT id, name, email, phone, city, tier, created_at
+    SELECT id, name, email, phone, address->>'city' AS city, tier, created_at
     FROM public.customer
     WHERE ${whereClause}
     ORDER BY name
@@ -168,9 +171,9 @@ export async function getCustomer(
   input: GetCustomerInput
 ): Promise<Customer | null> {
   const result = await sql`
-    SELECT id, name, email, phone, city, tier, created_at
+    SELECT id, name, email, phone, address->>'city' AS city, tier, created_at
     FROM public.customer
-    WHERE id = ${input.customerId} AND org_id = ${orgId}
+    WHERE company_id = ${orgId} AND id = ${input.customerId}::bigint
   `;
 
   const row = (result as NeonRow[])[0];
@@ -197,7 +200,7 @@ export async function listProducts(
 ): Promise<{ products: Product[]; total: number }> {
   const { limit = 20, offset = 0, category, search } = input;
 
-  const conditions: string[] = ['org_id = $1'];
+  const conditions: string[] = ['company_id = $1'];
   const params: unknown[] = [orgId];
   let paramIndex = 2;
 
@@ -224,7 +227,7 @@ export async function listProducts(
   const total = Number((countResult[0] as NeonRow)?.total ?? 0);
 
   const selectQuery = `
-    SELECT id, sku, name, category, price, created_at
+    SELECT id, sku, name, category, unit_price AS price, created_at
     FROM public.product
     WHERE ${whereClause}
     ORDER BY name
@@ -254,7 +257,7 @@ export async function listOrders(
 ): Promise<{ orders: Order[]; total: number }> {
   const { limit = 20, offset = 0, status, customerId, fromDate, toDate } = input;
 
-  const conditions: string[] = ['o.org_id = $1'];
+  const conditions: string[] = ['o.company_id = $1'];
   const params: unknown[] = [orgId];
   let paramIndex = 2;
 
@@ -265,19 +268,19 @@ export async function listOrders(
   }
 
   if (customerId) {
-    conditions.push(`o.customer_id = $${paramIndex}`);
+    conditions.push(`o.customer_id = $${paramIndex}::bigint`);
     params.push(customerId);
     paramIndex++;
   }
 
   if (fromDate) {
-    conditions.push(`o.order_date >= $${paramIndex}`);
+    conditions.push(`o.ordered_at >= $${paramIndex}`);
     params.push(fromDate);
     paramIndex++;
   }
 
   if (toDate) {
-    conditions.push(`o.order_date <= $${paramIndex}`);
+    conditions.push(`o.ordered_at <= $${paramIndex}`);
     params.push(toDate);
     paramIndex++;
   }
@@ -298,16 +301,17 @@ export async function listOrders(
       o.customer_id,
       c.name AS customer_name,
       o.status,
-      o.order_date,
-      o.sales_rep,
+      o.ordered_at AS order_date,
+      u.name AS sales_rep,
       COALESCE(SUM(oi.quantity * oi.unit_price), 0)::numeric(12,2) AS total_amount,
       COUNT(oi.id)::int AS item_count
     FROM public."order" o
-    JOIN public.customer c ON c.id = o.customer_id
-    LEFT JOIN public.order_item oi ON oi.order_id = o.id
+    JOIN public.customer c ON c.company_id = o.company_id AND c.id = o.customer_id
+    JOIN public.app_user u ON u.company_id = o.company_id AND u.id = o.user_id
+    LEFT JOIN public.order_item oi ON oi.company_id = o.company_id AND oi.order_id = o.id
     WHERE ${whereClause}
-    GROUP BY o.id, o.customer_id, c.name, o.status, o.order_date, o.sales_rep
-    ORDER BY o.order_date DESC
+    GROUP BY o.company_id, o.id, o.customer_id, c.name, o.status, o.ordered_at, u.name
+    ORDER BY o.ordered_at DESC
     LIMIT $${paramIndex} OFFSET $${paramIndex + 1}
   `;
   const ordersResult = await sql(selectQuery, [...params, limit, offset]);
@@ -341,15 +345,16 @@ export async function getOrder(
       o.customer_id,
       c.name AS customer_name,
       o.status,
-      o.order_date,
-      o.sales_rep,
+      o.ordered_at AS order_date,
+      u.name AS sales_rep,
       COALESCE(SUM(oi.quantity * oi.unit_price), 0)::numeric(12,2) AS total_amount,
       COUNT(oi.id)::int AS item_count
     FROM public."order" o
-    JOIN public.customer c ON c.id = o.customer_id
-    LEFT JOIN public.order_item oi ON oi.order_id = o.id
-    WHERE o.id = ${input.orderId} AND o.org_id = ${orgId}
-    GROUP BY o.id, o.customer_id, c.name, o.status, o.order_date, o.sales_rep
+    JOIN public.customer c ON c.company_id = o.company_id AND c.id = o.customer_id
+    JOIN public.app_user u ON u.company_id = o.company_id AND u.id = o.user_id
+    LEFT JOIN public.order_item oi ON oi.company_id = o.company_id AND oi.order_id = o.id
+    WHERE o.company_id = ${orgId} AND o.id = ${input.orderId}::bigint
+    GROUP BY o.company_id, o.id, o.customer_id, c.name, o.status, o.ordered_at, u.name
   `;
 
   const orderRow = (orderResult as NeonRow[])[0];
@@ -366,8 +371,8 @@ export async function getOrder(
       oi.unit_price,
       (oi.quantity * oi.unit_price)::numeric(12,2) AS line_total
     FROM public.order_item oi
-    JOIN public.product p ON p.id = oi.product_id
-    WHERE oi.order_id = ${input.orderId}
+    JOIN public.product p ON p.company_id = oi.company_id AND p.id = oi.product_id
+    WHERE oi.company_id = ${orgId} AND oi.order_id = ${input.orderId}::bigint
     ORDER BY oi.id
   `;
 

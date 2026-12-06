@@ -39,84 +39,151 @@ async function getAppliedMigrations(): Promise<Set<string>> {
   return new Set(result.rows.map((r: { id: string }) => r.id));
 }
 
-function splitStatements(content: string): string[] {
-  // Normalize line endings first
-  const normalized = content.replace(/\r\n/g, '\n');
+type ScanState =
+  | 'normal'
+  | 'lineComment'
+  | 'blockComment'
+  | 'singleQuote'
+  | 'doubleQuote'
+  | 'dollarQuote';
 
-  // Smart splitter that handles PostgreSQL dollar-quoted strings ($$ ... $$)
+/**
+ * Splits a migration file on statement-ending semicolons.
+ *
+ * A semicolon only ends a statement in normal SQL text, never inside a line
+ * comment (`-- ... ; ...`), a block comment, a quoted string/identifier or a
+ * dollar-quoted function body. The previous version also split on semicolons
+ * inside `--` comments, which produced invalid SQL.
+ */
+function splitStatements(content: string): string[] {
+  const normalized = content.replace(/\r\n/g, '\n');
   const statements: string[] = [];
+
   let current = '';
-  let inDollarQuote = false;
-  let dollarQuoteTag = '';
+  let state: ScanState = 'normal';
+  let blockDepth = 0;
+  let dollarTag = '';
+  // True once the current chunk contains something other than whitespace and
+  // comments, so comment-only chunks are not sent to PostgreSQL.
+  let hasCode = false;
 
   for (let i = 0; i < normalized.length; i++) {
     const char = normalized[i];
-    const nextChar = normalized[i + 1];
+    const next = normalized[i + 1];
 
-    // Check for dollar quote start/end ($$ or $tag$)
-    if (!inDollarQuote && char === '$' && nextChar === '$') {
-      inDollarQuote = true;
-      dollarQuoteTag = '$$';
-      current += '$$';
-      i++; // skip next char
+    if (state === 'lineComment') {
+      current += char;
+      if (char === '\n') state = 'normal';
       continue;
-    } else if (!inDollarQuote && char === '$' && nextChar && nextChar.match(/[a-zA-Z_]/)) {
-      // Potential tagged dollar quote like $tag$
-      let tagEnd = i + 2;
-      while (tagEnd < normalized.length && normalized[tagEnd] !== '$') {
-        tagEnd++;
+    }
+
+    if (state === 'blockComment') {
+      current += char;
+      // PostgreSQL block comments can nest.
+      if (char === '/' && next === '*') {
+        blockDepth++;
+        current += next;
+        i++;
+      } else if (char === '*' && next === '/') {
+        blockDepth--;
+        current += next;
+        i++;
+        if (blockDepth === 0) state = 'normal';
       }
-      if (tagEnd < normalized.length && normalized[tagEnd] === '$') {
-        // Found $tag$
-        const tag = normalized.substring(i, tagEnd + 1);
-        inDollarQuote = true;
-        dollarQuoteTag = tag;
-        current += tag;
-        i = tagEnd;
-        continue;
+      continue;
+    }
+
+    if (state === 'singleQuote') {
+      current += char;
+      if (char === "'" && next === "'") {
+        current += next;
+        i++;
+      } else if (char === "'") {
+        state = 'normal';
       }
-    } else if (inDollarQuote && char === '$' && nextChar === '$' && dollarQuoteTag === '$$') {
-      // End of $$ quote
-      inDollarQuote = false;
-      current += '$$';
+      continue;
+    }
+
+    if (state === 'doubleQuote') {
+      current += char;
+      if (char === '"' && next === '"') {
+        current += next;
+        i++;
+      } else if (char === '"') {
+        state = 'normal';
+      }
+      continue;
+    }
+
+    if (state === 'dollarQuote') {
+      if (normalized.startsWith(dollarTag, i)) {
+        current += dollarTag;
+        i += dollarTag.length - 1;
+        state = 'normal';
+      } else {
+        current += char;
+      }
+      continue;
+    }
+
+    // Normal SQL text.
+    if (char === '-' && next === '-') {
+      state = 'lineComment';
+      current += char + next;
       i++;
       continue;
-    } else if (inDollarQuote && char === '$' && dollarQuoteTag !== '$$') {
-      // Check for end of tagged dollar quote
-      if (normalized.startsWith(dollarQuoteTag, i)) {
-        inDollarQuote = false;
-        current += dollarQuoteTag;
-        i += dollarQuoteTag.length - 1;
+    }
+    if (char === '/' && next === '*') {
+      state = 'blockComment';
+      blockDepth = 1;
+      current += char + next;
+      i++;
+      continue;
+    }
+    if (char === "'") {
+      state = 'singleQuote';
+      current += char;
+      hasCode = true;
+      continue;
+    }
+    if (char === '"') {
+      state = 'doubleQuote';
+      current += char;
+      hasCode = true;
+      continue;
+    }
+    if (char === '$') {
+      if (next === '$') {
+        state = 'dollarQuote';
+        dollarTag = '$$';
+        current += '$$';
+        i++;
+        hasCode = true;
+        continue;
+      }
+      // Tagged dollar quote: $tag$ ... $tag$
+      const tag = /^\$[A-Za-z_][A-Za-z0-9_]*\$/.exec(normalized.slice(i));
+      if (tag) {
+        dollarTag = tag[0];
+        state = 'dollarQuote';
+        current += dollarTag;
+        i += dollarTag.length - 1;
+        hasCode = true;
         continue;
       }
     }
 
     current += char;
-
-    // Check for statement terminator (semicolon) outside dollar quotes
-    if (char === ';' && !inDollarQuote) {
-      const trimmed = current.trim();
-      if (trimmed.length > 0) {
-        // Check if it's only comments
-        const lines = trimmed.split('\n');
-        const nonCommentLines = lines.filter(l => l.trim().length > 0 && !l.trim().startsWith('--'));
-        if (nonCommentLines.length > 0) {
-          statements.push(trimmed);
-        }
-      }
+    if (char === ';') {
+      if (hasCode && current.trim().length > 0) statements.push(current.trim());
       current = '';
+      hasCode = false;
+      continue;
     }
+    if (!/\s/.test(char)) hasCode = true;
   }
 
-  // Handle any remaining content
-  if (current.trim().length > 0) {
-    const trimmed = current.trim();
-    const lines = trimmed.split('\n');
-    const nonCommentLines = lines.filter(l => l.trim().length > 0 && !l.trim().startsWith('--'));
-    if (nonCommentLines.length > 0) {
-      statements.push(trimmed);
-    }
-  }
+  if (hasCode && current.trim().length > 0) statements.push(current.trim());
 
   // Debug: log the statements
   console.log(`  Split into ${statements.length} statements:`);

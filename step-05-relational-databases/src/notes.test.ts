@@ -38,10 +38,11 @@ describe("admin-only tool", () => {
 });
 
 describe("sales tools - tenant isolation", () => {
-  // These tests verify the SQL queries are correctly scoped to org_id
+  // These tests verify the SQL queries stay tenant-scoped on the applied
+  // schema's `company_id` column.
   // They don't require a live database since we're testing the query structure
 
-  it("listCustomers builds query with org_id parameter", () => {
+  it("listCustomers builds query with company_id parameter", () => {
     // The function signature requires orgId as second parameter
     // This test ensures the function exists and has correct arity
     expect(typeof listCustomers).toBe("function");
