@@ -1,5 +1,4 @@
 BETTER_AUTH_SECRET=replace-with-a-random-32-plus-character-secret
 BETTER_AUTH_URL=http://localhost:8787
-BETTER_AUTH_SECRET=
 RESEND_API_KEY=
 DATABASE_URL=
