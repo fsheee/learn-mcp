@@ -56,7 +56,7 @@ type NeonRow = Record<string, unknown>;
 
 /**
  * Runs one of the 10 predefined business questions against the normalized schema.
- * All queries are parameterized and tenant-scoped on `company_id`.
+ * All queries are parameterized and tenant-scoped on `org_id`.
  */
 export async function answerBusinessQuestion(
   sql: NeonQueryFunction<false, false>,
@@ -79,7 +79,7 @@ export async function answerBusinessQuestion(
   };
 
   // Parameterized queries for each question (normalized tables).
-  // Joins include company_id so a row can never match another company's row,
+  // Joins include org_id so a row can never match another company's row,
   // and every ORDER BY/LIMIT placeholder is numbered after the date params.
   const queries: Record<string, { description: string; query: string; params: unknown[] }> = {
     monthly_revenue: {
@@ -89,8 +89,8 @@ export async function answerBusinessQuestion(
           DATE_TRUNC('month', o.ordered_at)::date AS month,
           COALESCE(SUM(oi.quantity * oi.unit_price), 0)::numeric(12,2) AS revenue
         FROM public."order" o
-        JOIN public.order_item oi ON oi.company_id = o.company_id AND oi.order_id = o.id
-        WHERE o.company_id = $1${dateFilter('o.ordered_at')}
+        JOIN public.order_item oi ON oi.org_id = o.org_id AND oi.order_id = o.id
+        WHERE o.org_id = $1${dateFilter('o.ordered_at')}
         GROUP BY DATE_TRUNC('month', o.ordered_at)
         ORDER BY month
       `,
@@ -106,10 +106,10 @@ export async function answerBusinessQuestion(
           COALESCE(SUM(oi.quantity * oi.unit_price), 0)::numeric(12,2) AS total_revenue,
           COUNT(DISTINCT o.id)::int AS order_count
         FROM public.customer c
-        JOIN public."order" o ON o.company_id = c.company_id AND o.customer_id = c.id
-        JOIN public.order_item oi ON oi.company_id = o.company_id AND oi.order_id = o.id
-        WHERE c.company_id = $1${dateFilter('o.ordered_at')}
-        GROUP BY c.company_id, c.id, c.name, c.tier
+        JOIN public."order" o ON o.org_id = c.org_id AND o.customer_id = c.id
+        JOIN public.order_item oi ON oi.org_id = o.org_id AND oi.order_id = o.id
+        WHERE c.org_id = $1${dateFilter('o.ordered_at')}
+        GROUP BY c.org_id, c.id, c.name, c.tier
         ORDER BY total_revenue DESC
         LIMIT $${2 + dateParams.length}
       `,
@@ -126,10 +126,10 @@ export async function answerBusinessQuestion(
           SUM(oi.quantity)::int AS units_sold,
           COALESCE(SUM(oi.quantity * oi.unit_price), 0)::numeric(12,2) AS revenue
         FROM public.product p
-        JOIN public.order_item oi ON oi.company_id = p.company_id AND oi.product_id = p.id
-        JOIN public."order" o ON o.company_id = oi.company_id AND o.id = oi.order_id
-        WHERE p.company_id = $1${dateFilter('o.ordered_at')}
-        GROUP BY p.company_id, p.id, p.sku, p.name, p.category
+        JOIN public.order_item oi ON oi.org_id = p.org_id AND oi.product_id = p.id
+        JOIN public."order" o ON o.org_id = oi.org_id AND o.id = oi.order_id
+        WHERE p.org_id = $1${dateFilter('o.ordered_at')}
+        GROUP BY p.org_id, p.id, p.sku, p.name, p.category
         ORDER BY units_sold DESC
         LIMIT $${2 + dateParams.length}
       `,
@@ -144,9 +144,9 @@ export async function answerBusinessQuestion(
           SUM(oi.quantity)::int AS units_sold,
           COUNT(DISTINCT p.id)::int AS product_count
         FROM public.product p
-        JOIN public.order_item oi ON oi.company_id = p.company_id AND oi.product_id = p.id
-        JOIN public."order" o ON o.company_id = oi.company_id AND o.id = oi.order_id
-        WHERE p.company_id = $1${dateFilter('o.ordered_at')}
+        JOIN public.order_item oi ON oi.org_id = p.org_id AND oi.product_id = p.id
+        JOIN public."order" o ON o.org_id = oi.org_id AND o.id = oi.order_id
+        WHERE p.org_id = $1${dateFilter('o.ordered_at')}
         GROUP BY p.category
         ORDER BY revenue DESC
       `,
@@ -160,8 +160,8 @@ export async function answerBusinessQuestion(
           COUNT(DISTINCT o.id)::int AS order_count,
           COALESCE(SUM(oi.quantity * oi.unit_price), 0)::numeric(12,2) AS revenue
         FROM public."order" o
-        LEFT JOIN public.order_item oi ON oi.company_id = o.company_id AND oi.order_id = o.id
-        WHERE o.company_id = $1${dateFilter('o.ordered_at')}
+        LEFT JOIN public.order_item oi ON oi.org_id = o.org_id AND oi.order_id = o.id
+        WHERE o.org_id = $1${dateFilter('o.ordered_at')}
         GROUP BY o.status
         ORDER BY order_count DESC
       `,
@@ -176,8 +176,8 @@ export async function answerBusinessQuestion(
           COALESCE(SUM(oi.quantity * oi.unit_price), 0)::numeric(12,2) AS total_revenue,
           (COALESCE(SUM(oi.quantity * oi.unit_price), 0) / NULLIF(COUNT(DISTINCT o.id), 0))::numeric(12,2) AS avg_order_value
         FROM public."order" o
-        JOIN public.order_item oi ON oi.company_id = o.company_id AND oi.order_id = o.id
-        WHERE o.company_id = $1${dateFilter('o.ordered_at')}
+        JOIN public.order_item oi ON oi.org_id = o.org_id AND oi.order_id = o.id
+        WHERE o.org_id = $1${dateFilter('o.ordered_at')}
         GROUP BY DATE_TRUNC('month', o.ordered_at)
         ORDER BY month
       `,
@@ -193,10 +193,10 @@ export async function answerBusinessQuestion(
           COALESCE(SUM(oi.quantity * oi.unit_price), 0)::numeric(12,2) AS revenue
         FROM public.customer c
         LEFT JOIN public."order" o
-          ON o.company_id = c.company_id AND o.customer_id = c.id${dateFilter('o.ordered_at')}
+          ON o.org_id = c.org_id AND o.customer_id = c.id${dateFilter('o.ordered_at')}
         LEFT JOIN public.order_item oi
-          ON oi.company_id = o.company_id AND oi.order_id = o.id
-        WHERE c.company_id = $1
+          ON oi.org_id = o.org_id AND oi.order_id = o.id
+        WHERE c.org_id = $1
         GROUP BY c.tier
         ORDER BY
           CASE c.tier WHEN 'enterprise' THEN 1 WHEN 'premium' THEN 2 ELSE 3 END
@@ -212,9 +212,9 @@ export async function answerBusinessQuestion(
           COALESCE(SUM(oi.quantity * oi.unit_price), 0)::numeric(12,2) AS revenue,
           (COALESCE(SUM(oi.quantity * oi.unit_price), 0) / NULLIF(COUNT(DISTINCT o.id), 0))::numeric(12,2) AS avg_order_value
         FROM public."order" o
-        JOIN public.app_user u ON u.company_id = o.company_id AND u.id = o.user_id
-        LEFT JOIN public.order_item oi ON oi.company_id = o.company_id AND oi.order_id = o.id
-        WHERE o.company_id = $1${dateFilter('o.ordered_at')}
+        JOIN public.app_user u ON u.org_id = o.org_id AND u.id = o.user_id
+        LEFT JOIN public.order_item oi ON oi.org_id = o.org_id AND oi.order_id = o.id
+        WHERE o.org_id = $1${dateFilter('o.ordered_at')}
         GROUP BY u.id, u.name
         ORDER BY revenue DESC
       `,
@@ -227,7 +227,7 @@ export async function answerBusinessQuestion(
           DATE_TRUNC('month', o.ordered_at)::date AS month,
           COUNT(DISTINCT o.id)::int AS order_count
         FROM public."order" o
-        WHERE o.company_id = $1${dateFilter('o.ordered_at')}
+        WHERE o.org_id = $1${dateFilter('o.ordered_at')}
         GROUP BY DATE_TRUNC('month', o.ordered_at)
         ORDER BY month
       `,
@@ -243,9 +243,9 @@ export async function answerBusinessQuestion(
           o.ordered_at AS order_date,
           o.id AS order_id
         FROM public.product p
-        JOIN public.order_item oi ON oi.company_id = p.company_id AND oi.product_id = p.id
-        JOIN public."order" o ON o.company_id = oi.company_id AND o.id = oi.order_id
-        WHERE p.company_id = $1${dateFilter('o.ordered_at')}
+        JOIN public.order_item oi ON oi.org_id = p.org_id AND oi.product_id = p.id
+        JOIN public."order" o ON o.org_id = oi.org_id AND o.id = oi.order_id
+        WHERE p.org_id = $1${dateFilter('o.ordered_at')}
         ORDER BY p.sku, o.ordered_at
         LIMIT 100
       `,
@@ -304,9 +304,9 @@ export async function compareDesigns(
       query: `
         SELECT
           DATE_TRUNC('month', order_date)::date AS month,
-          SUM(line_total)::numeric(12,2) AS revenue
+          SUM(quantity * product_price)::numeric(12,2) AS revenue
         FROM staging.flat_sales
-        WHERE company_id = $1
+        WHERE org_id = $1
         GROUP BY DATE_TRUNC('month', order_date)
         ORDER BY month
       `,
@@ -318,10 +318,10 @@ export async function compareDesigns(
         SELECT
           customer_name AS customer_name,
           customer_tier AS tier,
-          SUM(line_total)::numeric(12,2) AS total_revenue,
+          SUM(quantity * product_price)::numeric(12,2) AS total_revenue,
           COUNT(DISTINCT order_id)::int AS order_count
         FROM staging.flat_sales
-        WHERE company_id = $1
+        WHERE org_id = $1
         GROUP BY customer_name, customer_tier
         ORDER BY total_revenue DESC
         LIMIT $2
@@ -336,9 +336,9 @@ export async function compareDesigns(
           product_name AS product_name,
           product_category AS category,
           SUM(quantity)::int AS units_sold,
-          SUM(line_total)::numeric(12,2) AS revenue
+          SUM(quantity * product_price)::numeric(12,2) AS revenue
         FROM staging.flat_sales
-        WHERE company_id = $1
+        WHERE org_id = $1
         GROUP BY product_sku, product_name, product_category
         ORDER BY units_sold DESC
         LIMIT $2

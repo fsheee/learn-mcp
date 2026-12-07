@@ -2,7 +2,7 @@ Live server: https://learn-mcp-step-05.fsheekhi.workers.dev/mcp
 
 # Step 05: Relational Database Normalization
 
-How `staging.flat_sales` was normalised in three migrations, ending with every business table carrying `company_id` in its primary key and every foreign key — so no row can point at another company's row (book lesson 19.7). The SQL lives in the migration files; this page records the reasoning and the result of each step.
+How `staging.flat_sales` was normalised in three migrations, ending with every business table carrying the tenant in its primary key and every foreign key — so no row can point at another company's row (book lesson 19.7). Migrations 0002–0004 call that column `company_id`; migration 0006 renames it to `org_id` without recreating tables or changing the composite key and foreign-key relationships.
 
 ---
 
@@ -62,6 +62,10 @@ Keeping order data in one table would repeat `customer_name` and `product_price`
 | `customer.address` → city/state | Kept as JSONB: an address is one value, not a table |
 | `order.total_amount` → `order_item` | Kept as a cache, recalculated after writes |
 
+## Tenant column name
+
+The original schema migrations use `company_id`. Migration `0006_seed_demo_data_for_org.sql` renames that column to `org_id` on the staging and business tables, matching the authenticated organization ID used by the tools. PostgreSQL carries the existing primary keys, foreign keys and indexes through a column rename; the migration does not drop or recreate tables.
+
 ---
 
 ## Final schema
@@ -87,14 +91,14 @@ erDiagram
     }
     APP_USER {
         text id PK
-        text company_id PK,FK
+        text org_id PK,FK
         text email
         text name
         text role
     }
     CUSTOMER {
         bigserial id PK
-        text company_id PK,FK
+        text org_id PK,FK
         text name
         text email
         jsonb address
@@ -102,13 +106,13 @@ erDiagram
     }
     CATEGORY {
         bigserial id PK
-        text company_id PK,FK
+        text org_id PK,FK
         text name
         integer sort_order
     }
     PRODUCT {
         bigserial id PK
-        text company_id PK,FK
+        text org_id PK,FK
         text sku
         numeric unit_price
         text category
@@ -117,7 +121,7 @@ erDiagram
     }
     ORDER {
         bigserial id PK
-        text company_id PK,FK
+        text org_id PK,FK
         bigint customer_id FK
         text user_id FK
         text status
@@ -126,7 +130,7 @@ erDiagram
     }
     ORDER_ITEM {
         bigserial id PK
-        text company_id PK,FK
+        text org_id PK,FK
         bigint order_id FK
         bigint product_id FK
         integer quantity
@@ -136,8 +140,8 @@ erDiagram
 
 | Decision | Reason |
 |---|---|
-| `(company_id, id)` primary keys | The company in every key, so a row cannot belong to two tenants |
-| Composite foreign keys | A row cannot reference another company's customer, product or order |
+| `(org_id, id)` primary keys | The organization in every key, so a row cannot belong to two tenants |
+| Composite foreign keys | A row cannot reference another organization's customer, product or order |
 | `unit_price` copied to `order_item` | Historical accuracy: invoices must show what was charged |
 | `total_amount` cached on `"order"` | Cheap reads; recalculated after line items change |
 | `ON DELETE CASCADE` from order to items | An order cannot exist without its lines |
@@ -159,7 +163,7 @@ erDiagram
 ## Verification
 
 ```sql
--- Every business table has company_id in its primary key
+-- Every business table has org_id in its primary key
 SELECT table_name, column_name
 FROM information_schema.key_column_usage
 WHERE table_schema = 'public' AND constraint_name LIKE '%pkey'
@@ -178,15 +182,17 @@ UNION ALL SELECT 'order_item', COUNT(*) FROM order_item;
 
 ---
 
-## Seed data for a signed-in user
+## Provisioning the owner organization
 
-The tools filter on the caller's company, and all demo rows belong to `org_demo`, so a new account sees nothing until the demo data is copied into it:
+The tools filter on the caller's `org_id`, and the demo rows in the migrations belong to the separate source company `org_demo`. To let the owner see the dataset (and to let `compare_designs` compare against the flat table), copy it once into the owner's `ORG_ID` with the database-owner connection:
 
-```sql
-SELECT seed_demo_data_for_company('company-<your user id>', '<your user id>');
+```bash
+ORG_ID=<owner org id> npm run seed
 ```
 
-It copies categories, products and customers. It does **not** copy orders or order items, so order and revenue questions still return nothing for a new company — that gap is closed in step 6.
+The owner organization *is* `ORG_ID`: the script uses that value as the company id, creates the owner's company and membership rows only when they are missing, copies the business rows and the `staging.flat_sales` rows from `org_demo`, and prints just `ORG_ID` and the row counts. It never prints the connection string or an email. Running it again is safe.
+
+Migration `0007_owner_org_provisioning.sql` defines the two-argument `seed_demo_data_for_company(p_org_id, p_user_id)` function on the applied `org_id` schema; the earlier body still referred to the removed `company_id` column. Run it only after confirming `ORG_ID` from `get_my_identity` in the MCP client.
 
 ---
 
@@ -198,6 +204,10 @@ It copies categories, products and customers. It does **not** copy orders or ord
 | `migrations/0002_1nf_atomic_values.sql` | 1NF: company, app_user, customer, product |
 | `migrations/0003_2nf_no_partial_dependencies.sql` | 2NF: order, order_item |
 | `migrations/0004_3nf_no_transitive_dependencies.sql` | 3NF: category, triggers, seed function |
+| `migrations/0005_seed_demo_data_for_company.sql` | Replaces the original demo-seed function |
+| `migrations/0006_seed_demo_data_for_org.sql` | Aligns tenant columns and defines the two-argument seed function |
+| `migrations/0007_owner_org_provisioning.sql` | Two-argument seed function on `org_id`; owner company id is `ORG_ID` |
+| `scripts/seed.ts` | Provisions the owner `ORG_ID`; prints only `ORG_ID` and row counts |
 | `docs/relational-concepts.md` | Tables, rows, keys and relationships explained |
 | `NOTES.md` | This page |
 
@@ -207,4 +217,4 @@ It copies categories, products and customers. It does **not** copy orders or ord
 
 - What I learned in this step: that normalization is about where a fact lives, not about tidiness. Seeing Acme Corp with two different cities in `flat_sales` made it click — the data wasn't wrong, it was copied into too many places.
 - What was hard, and how I got past it: the order and order_item split. Copying 31 orders over without losing or duplicating a single line was fiddly, so I stopped trusting the totals and counted rows per table against `flat_sales` until the numbers lined up.
-- What I will learn next on my own: row-level security on Neon. Right now every query has to remember to filter on `company_id`; I want the database itself to refuse rows from another company.
+- What I will learn next on my own: row-level security on Neon. Right now every query has to remember to filter on `org_id`; I want the database itself to refuse rows from another company.

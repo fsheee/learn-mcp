@@ -12,6 +12,7 @@
     "db:migrate": "wrangler d1 migrations apply learn-mcp-step-05-auth --remote",
     "db:migrate:neon": "tsx scripts/migrate.ts",
     "migrate": "tsx scripts/migrate.ts",
+    "seed": "tsx scripts/seed.ts",
     "test": "vitest run"
   },
   "dependencies": {

@@ -59,6 +59,35 @@ The step 4 server, now backed by Neon. Its migrations load a flat spreadsheet of
 - `answer_business_question`: one of ten named questions (monthly revenue, top products, best customers and so on), each a fixed, parameterized query scoped to the signed-in user's company.
 - `compare_designs`: runs the same question against the flat table and the normalized tables, and shows the anomalies the flat design causes.
 
+### Demo data and tenant seeding
+
+The migrations may create and demonstrate a demo company (`org_demo`) and its sales rows, but they must not silently copy that data into a learner's or client's real company. A signed-in company starts with no demo rows until a database owner explicitly provisions it with the verified `ORG_ID`.
+
+Treat provisioning as a permissioned copy operation, not an automatic sign-in side effect. It is safe to inspect and test migrations without running it, and the server should expose only read-only sales tools until it has received the user's approval to add demo data. Never use a tool argument or model-generated text as the source of `ORG_ID`.
+
+The owner organization *is* `ORG_ID`: the provisioning function uses that value as the company id and never creates a separate company id. It creates the owner's company and membership rows only when they are missing, copies the demo business rows and the `staging.flat_sales` rows from `org_demo`, and is safe to run again. Run it from the step folder with the database-owner connection:
+
+```bash
+ORG_ID=<verified org id> npm run seed
+```
+
+The function it calls takes exactly two arguments:
+
+```sql
+SELECT seed_demo_data_for_company('<verified org_id>', '<verified user id>');
+```
+
+### Why the business tables may look empty
+
+This is intentional tenant isolation, not necessarily a migration failure:
+
+- `0000_staging_flat_sales.sql` and `0002_1nf_atomic_values.sql` put the demonstration rows under the fixed company ID `org_demo`.
+- The signed-in user's company has a different ID, resolved from the verified token and auth database.
+- Every sales tool filters with `WHERE org_id = the signed-in user's company ID`.
+- Creating a sign-in, organization or session does not provision demo rows. `0007_owner_org_provisioning.sql` defines the copy function, and `npm run seed` runs it explicitly for one `ORG_ID`; neither runs automatically on sign-in.
+
+As a result, `org_demo` may contain demo rows while a new learner or customer company contains zero business rows until it is provisioned. Do not treat that as a reason to remove the tenant filter or query all companies. If demo data is wanted, verify `ORG_ID` from `get_my_identity`, get explicit approval, and run `ORG_ID=<id> npm run seed` once with the database-owner connection. The migration runner and MCP tools must not pass model-generated company or user IDs to it.
+
 ## Key concepts
 
 - **Primary key**: The column (or columns) that identifies one row, such as `order_id`.
@@ -107,7 +136,7 @@ Plan how to add Neon Postgres to this MCP server as its business database, keepi
 **3. Connect the server to Neon.**
 
 ```text
-Store the Neon connection string as a Wrangler secret (and in .dev.vars for local runs), connect to Neon from the Worker with pg (attach an error listener to every Client, so a dropped connection is logged instead of crashing the request as an unhandled error), and add an npm script that applies the numbered SQL files in db/migrations/ in order and records which ones ran. Explain tables, rows, primary keys and foreign keys using what we create.
+Store the Neon connection string as a Wrangler secret (and in .dev.vars for local runs), connect to Neon from the Worker with pg (attach an error listener to every Client, so a dropped connection is logged instead of crashing the request as an unhandled error), and add an npm script that applies the numbered SQL files in migrations/ in order and records which ones ran. Explain tables, rows, primary keys and foreign keys using what we create.
 ```
 
 **4. Load the flat spreadsheet.**
@@ -119,7 +148,7 @@ Write the first migration: a staging.flat_sales table with a year of realistic s
 **5. Normalize to 1NF, 2NF and 3NF.**
 
 ```text
-Walk me through normalizing the flat table one form at a time. For 1NF, 2NF and 3NF in turn: state the rule, point to the exact columns that break it, and write the next migration that creates the new tables and moves the data. Keep unit_price on order_items as a copy on purpose and explain why. End with customers, categories, products, orders and order_items, each row owned by an org_id (the company from step 4), with the company in every key, as book lesson 19.7 teaches (for example a primary key of (org_id, order_id) and foreign keys that include org_id, so no row can point at another company's row), plus NOT NULL, CHECK and UNIQUE constraints. Load the sample data into a demo company, and add a small seed script that copies it into my own company so my signed-in account sees it. Record the walkthrough and a Mermaid ER diagram in step-05-relational-databases/NOTES.md.
+Walk me through normalizing the flat table one form at a time. For 1NF, 2NF and 3NF in turn: state the rule, point to the exact columns that break it, and write the next migration that creates the new tables and moves the data. Keep unit_price on order_items as a copy on purpose and explain why. End with customers, categories, products, orders and order_items, each row owned by an org_id (the company from step 4), with the company in every key, as book lesson 19.7 teaches (for example a primary key of (org_id, order_id) and foreign keys that include org_id, so no row can point at another company's row), plus NOT NULL, CHECK and UNIQUE constraints. Load the sample data under the separate org_demo company. Do not automatically copy it into a learner's or client's company. Optionally add a seed function that copies it only after I explicitly approve it, receives the verified company and user IDs from auth (never from a tool argument), and is run by the migration runner or database owner. Record the walkthrough and a Mermaid ER diagram in step-05-relational-databases/NOTES.md.
 ```
 
 **6. Add the read-only tools.**

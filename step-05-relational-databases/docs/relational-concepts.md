@@ -15,6 +15,7 @@ In our Stockroom schema, we have these tables:
 | `company` | The tenant — each Stockroom customer (distributor/retailer) is a company |
 | `app_user` | People who work at a company (sales reps, admins) |
 | `customer` | The end customers that Stockroom's customers sell to |
+| `category` | Product categories, extracted in 3NF so a category's facts live once |
 | `product` | Items Stockroom's customers sell (widgets, gadgets, tools) |
 | `order` | A purchase order from a customer |
 | `order_item` | Individual line items within an order (the junction between order and product) |
@@ -39,9 +40,9 @@ SELECT * FROM customer WHERE id = 1;
 ```
 
 ```
- id | company_id | name           | email              | phone      | address                      | tier      | created_at
-----+------------+----------------+--------------------+------------+------------------------------+-----------+--------------------------
-  1 | org_demo   | Acme Corp      | orders@acme.com    | 555-0101   | {"city": "Boston", "state": "MA"} | premium   | 2025-01-15 10:00:00+00
+ id | org_id     | name           | email              | phone      | address          | tier      | created_at
+----+------------+----------------+--------------------+------------+------------------+-----------+--------------------------
+  1 | org_demo   | Acme Corp      | orders@acme.com    | 555-0101   | {"city":"Boston"} | premium   | 2025-01-15 10:00:00+00
 ```
 
 This one row represents **one customer** (Acme Corp). Every column holds one attribute of that customer.
@@ -63,18 +64,17 @@ A **primary key (PK)** is a column (or set of columns) that **uniquely identifie
 
 | Table | Primary Key | Type | Why this choice? |
 |-------|-------------|------|------------------|
-| `company` | `id` | `TEXT` | Matches Better Auth's organization ID (UUID string) |
-| `app_user` | `id` | `TEXT` | Matches Better Auth's user ID |
-| `customer` | `id` | `BIGSERIAL` | Auto-incrementing integer — simple, fast, plenty of range |
-| `product` | `id` | `BIGSERIAL` | Same — surrogate key, stable even if SKU changes |
-| `order` | `id` | `BIGSERIAL` | Surrogate key; order numbers like `ORD-001` are just display |
-| `order_item` | `id` | `BIGSERIAL` | Each line gets its own ID |
+| `company` | `id` | `TEXT` | The tenant itself; its `id` is the organization id |
+| `app_user` | `(org_id, id)` | `TEXT, TEXT` | The company is in every key (book lesson 19.7) |
+| `customer` | `(org_id, id)` | `TEXT, BIGSERIAL` | Surrogate id, plus the company so rows cannot mix tenants |
+| `category` | `(org_id, id)` | `TEXT, BIGSERIAL` | Same pattern |
+| `product` | `(org_id, id)` | `TEXT, BIGSERIAL` | Same pattern; `UNIQUE (org_id, sku)` keeps SKUs unique per company |
+| `order` | `(org_id, id)` | `TEXT, BIGSERIAL` | Same pattern; order numbers like `ORD-001` are just display |
+| `order_item` | `(org_id, id)` | `TEXT, BIGSERIAL` | Each line gets its own id, scoped to the company |
 
-### Why use surrogate keys (BIGSERIAL) instead of natural keys?
+### Why a surrogate id *and* the organization in the key?
 
-- **Stability**: A customer's email might change, but their `id` never does
-- **Performance**: Integer joins are faster than string joins
-- **Simplicity**: Foreign keys just reference `id` — no composite keys needed
+A surrogate key (`BIGSERIAL`) alone would let a row be addressed without saying which company it belongs to. Putting `org_id` in the composite primary key, and in every foreign key, is what makes a cross-tenant reference impossible: a row physically cannot point at another organization's customer, product or order. The numeric `id` still gives a stable, fast join key; the company is simply part of the address.
 
 ### The PRIMARY KEY constraint enforces:
 1. **Uniqueness** — no duplicate values
@@ -84,9 +84,10 @@ A **primary key (PK)** is a column (or set of columns) that **uniquely identifie
 ```sql
 -- This is what the PRIMARY KEY constraint looks like in our schema:
 CREATE TABLE customer (
-  id BIGSERIAL PRIMARY KEY,  -- ← This is the PK
-  company_id TEXT NOT NULL REFERENCES company(id),
+  id BIGSERIAL,                              -- surrogate id
+  org_id TEXT NOT NULL REFERENCES company(id), -- the tenant
   ...
+  PRIMARY KEY (org_id, id)                   -- the company is part of the key
 );
 ```
 
@@ -98,16 +99,18 @@ A **foreign key (FK)** is a column (or columns) in one table that **references t
 
 ### Our foreign keys:
 
-| Child Table | FK Column | References | Relationship |
+| Child Table | FK Columns | References | Relationship |
 |-------------|-----------|------------|--------------|
-| `app_user` | `company_id` | `company(id)` | User belongs to a company |
-| `customer` | `company_id` | `company(id)` | Customer belongs to a company |
-| `product` | `company_id` | `company(id)` | Product belongs to a company |
-| `order` | `company_id` | `company(id)` | Order belongs to a company |
-| `order` | `customer_id` | `customer(id)` | Order is placed by a customer |
-| `order` | `user_id` | `app_user(id)` | Order is taken by a sales rep |
-| `order_item` | `order_id` | `order(id)` | Line item belongs to an order |
-| `order_item` | `product_id` | `product(id)` | Line item references a product |
+| `app_user` | `org_id` | `company(id)` | User belongs to a company |
+| `customer` | `org_id` | `company(id)` | Customer belongs to a company |
+| `category` | `org_id` | `company(id)` | Category belongs to a company |
+| `product` | `org_id` | `company(id)` | Product belongs to a company |
+| `product` | `(org_id, category_id)` | `category(org_id, id)` | Product has a category in the same company |
+| `order` | `org_id` | `company(id)` | Order belongs to a company |
+| `order` | `(org_id, customer_id)` | `customer(org_id, id)` | Order is placed by a same-company customer |
+| `order` | `(org_id, user_id)` | `app_user(org_id, id)` | Order is taken by a same-company sales rep |
+| `order_item` | `(org_id, order_id)` | `order(org_id, id)` | Line item belongs to a same-company order |
+| `order_item` | `(org_id, product_id)` | `product(org_id, id)` | Line item references a same-company product |
 
 ### Visual: The relationship graph
 
@@ -140,18 +143,25 @@ company (1) ──────< (N) app_user
 ```sql
 -- Example from our schema:
 CREATE TABLE "order" (
-  id BIGSERIAL PRIMARY KEY,
-  company_id TEXT NOT NULL REFERENCES company(id),
-  customer_id BIGINT NOT NULL REFERENCES customer(id),
-  user_id TEXT NOT NULL REFERENCES app_user(id),
+  id BIGSERIAL,
+  org_id TEXT NOT NULL REFERENCES company(id),
+  customer_id BIGINT NOT NULL,
+  user_id TEXT NOT NULL,
   ...
+  PRIMARY KEY (org_id, id),
+  FOREIGN KEY (org_id, customer_id) REFERENCES customer(org_id, id),
+  FOREIGN KEY (org_id, user_id) REFERENCES app_user(org_id, id)
 );
 
 CREATE TABLE order_item (
-  id BIGSERIAL PRIMARY KEY,
-  order_id BIGINT NOT NULL REFERENCES "order"(id) ON DELETE CASCADE,
-  product_id BIGINT NOT NULL REFERENCES product(id),
+  id BIGSERIAL,
+  org_id TEXT NOT NULL,
+  order_id BIGINT NOT NULL,
+  product_id BIGINT NOT NULL,
   ...
+  PRIMARY KEY (org_id, id),
+  FOREIGN KEY (org_id, order_id) REFERENCES "order"(org_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (org_id, product_id) REFERENCES product(org_id, id)
 );
 ```
 
@@ -167,15 +177,16 @@ SELECT
   o.customer_id,
   c.name AS customer_name,      -- ← Joined via order.customer_id = customer.id
   o.status,
-  o.order_date,
-  o.sales_rep,
+  o.ordered_at AS order_date,
+  u.name AS sales_rep,          -- ← Joined via order.user_id = app_user.id
   COALESCE(SUM(oi.quantity * oi.unit_price), 0) AS total_amount,
   COUNT(oi.id) AS item_count
 FROM public."order" o
-JOIN public.customer c ON c.id = o.customer_id    -- FK: order.customer_id → customer.id
-LEFT JOIN public.order_item oi ON oi.order_id = o.id  -- FK: order_item.order_id → order.id
+JOIN public.customer c ON c.org_id = o.org_id AND c.id = o.customer_id
+JOIN public.app_user u ON u.org_id = o.org_id AND u.id = o.user_id
+LEFT JOIN public.order_item oi ON oi.org_id = o.org_id AND oi.order_id = o.id
 WHERE o.org_id = $1
-GROUP BY o.id, o.customer_id, c.name, o.status, o.order_date, o.sales_rep
+GROUP BY o.org_id, o.id, o.customer_id, c.name, o.status, o.ordered_at, u.name
 ```
 
 ### What the JOINs do:
@@ -193,15 +204,16 @@ GROUP BY o.id, o.customer_id, c.name, o.status, o.order_date, o.sales_rep
 
 ## Why This Matters for Multi-Tenancy
 
-Every business table has a `company_id` column that references `company(id)`. This is how we enforce **tenant isolation**:
+Every business table has an `org_id` column that references `company(id)`, and the company is part of every primary and foreign key. This is how we enforce **tenant isolation**:
 
 ```sql
--- Every query adds this filter:
-WHERE company_id = 'org_demo'  -- The caller's company from their auth token
+-- Every query adds this filter, using the org id from the verified token:
+WHERE org_id = 'org_demo'
 ```
 
-Because `company_id` is a **foreign key to `company(id)`**, the database guarantees:
+Because `org_id` is a **foreign key to `company(id)`** and part of every composite key, the database guarantees:
 - You can never insert a customer for a company that doesn't exist
+- You can never point a row at another company's customer, product or order
 - You can never accidentally read another company's data (when combined with RLS in Step 6)
 
 ---
@@ -232,7 +244,7 @@ Our schema is in **Third Normal Form (3NF)**. This means:
 ┌─────────────┐       ┌─────────────┐
 │   company   │       │  app_user   │
 ├─────────────┤       ├─────────────┤
-│ PK id       │◄──────│ FK company_id│
+│ PK id       │◄──────│ FK org_id   │
 │ name        │       │ PK id       │
 │ slug        │       │ email       │
 │ created_at  │       │ name        │
@@ -246,7 +258,7 @@ Our schema is in **Third Normal Form (3NF)**. This means:
 │  customer   │               │  product    │
 ├─────────────┤               ├─────────────┤
 │ PK id       │               │ PK id       │
-│ FK company_i│               │ FK company_i│
+│ FK org_id   │               │ FK org_id   │
 │ name        │               │ sku         │
 │ email       │               │ name        │
 │ tier        │               │ unit_price  │
@@ -258,13 +270,15 @@ Our schema is in **Third Normal Form (3NF)**. This means:
 │   order     │               │ order_item  │
 ├─────────────┤               ├─────────────┤
 │ PK id       │               │ PK id       │
-│ FK company_i│               │ FK order_id │──┐
-│ FK customer_i│──────────────┘│ FK product_i│─┘
-│ FK user_id  │               │ quantity    │
-│ status      │               │ unit_price  │
-│ total_amount│               │ line_total  │
+│ FK org_id   │               │ FK org_id   │
+│ FK customer │──────────────┘│ FK order_id │──┐
+│ FK user_id  │               │ FK product  │─┘
+│ status      │               │ quantity    │
+│ total_amount│               │ unit_price  │
 └─────────────┘               └─────────────┘
 ```
+
+Every business table's real primary key is `(org_id, id)`, and every foreign key includes `org_id` (for example `FOREIGN KEY (org_id, customer_id) REFERENCES customer(org_id, id)`). The diagram shows the id columns only, to stay readable.
 
 ---
 

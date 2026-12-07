@@ -1,8 +1,8 @@
 /**
  * Sales data tools for the Stockroom sales server.
  * All tools are tenant-scoped: they only return data for the caller's company.
- * The applied schema names the tenant column `company_id` and uses BIGINT ids,
- * so every query filters and joins on `company_id` and validates numeric ids.
+ * The applied schema names the tenant column `org_id` and uses BIGINT ids,
+ * so every query filters and joins on `org_id` and validates numeric ids.
  */
 
 import { z } from 'zod';
@@ -112,7 +112,7 @@ export async function listCustomers(
   const { limit = 20, offset = 0, tier, search } = input;
 
   // Build WHERE clause dynamically
-  const conditions: string[] = ['company_id = $1'];
+  const conditions: string[] = ['org_id = $1'];
   const params: unknown[] = [orgId];
   let paramIndex = 2;
 
@@ -173,7 +173,7 @@ export async function getCustomer(
   const result = await sql`
     SELECT id, name, email, phone, address->>'city' AS city, tier, created_at
     FROM public.customer
-    WHERE company_id = ${orgId} AND id = ${input.customerId}::bigint
+    WHERE org_id = ${orgId} AND id = ${input.customerId}::bigint
   `;
 
   const row = (result as NeonRow[])[0];
@@ -200,7 +200,7 @@ export async function listProducts(
 ): Promise<{ products: Product[]; total: number }> {
   const { limit = 20, offset = 0, category, search } = input;
 
-  const conditions: string[] = ['company_id = $1'];
+  const conditions: string[] = ['org_id = $1'];
   const params: unknown[] = [orgId];
   let paramIndex = 2;
 
@@ -257,7 +257,7 @@ export async function listOrders(
 ): Promise<{ orders: Order[]; total: number }> {
   const { limit = 20, offset = 0, status, customerId, fromDate, toDate } = input;
 
-  const conditions: string[] = ['o.company_id = $1'];
+  const conditions: string[] = ['o.org_id = $1'];
   const params: unknown[] = [orgId];
   let paramIndex = 2;
 
@@ -306,11 +306,11 @@ export async function listOrders(
       COALESCE(SUM(oi.quantity * oi.unit_price), 0)::numeric(12,2) AS total_amount,
       COUNT(oi.id)::int AS item_count
     FROM public."order" o
-    JOIN public.customer c ON c.company_id = o.company_id AND c.id = o.customer_id
-    JOIN public.app_user u ON u.company_id = o.company_id AND u.id = o.user_id
-    LEFT JOIN public.order_item oi ON oi.company_id = o.company_id AND oi.order_id = o.id
+    JOIN public.customer c ON c.org_id = o.org_id AND c.id = o.customer_id
+    JOIN public.app_user u ON u.org_id = o.org_id AND u.id = o.user_id
+    LEFT JOIN public.order_item oi ON oi.org_id = o.org_id AND oi.order_id = o.id
     WHERE ${whereClause}
-    GROUP BY o.company_id, o.id, o.customer_id, c.name, o.status, o.ordered_at, u.name
+    GROUP BY o.org_id, o.id, o.customer_id, c.name, o.status, o.ordered_at, u.name
     ORDER BY o.ordered_at DESC
     LIMIT $${paramIndex} OFFSET $${paramIndex + 1}
   `;
@@ -350,11 +350,11 @@ export async function getOrder(
       COALESCE(SUM(oi.quantity * oi.unit_price), 0)::numeric(12,2) AS total_amount,
       COUNT(oi.id)::int AS item_count
     FROM public."order" o
-    JOIN public.customer c ON c.company_id = o.company_id AND c.id = o.customer_id
-    JOIN public.app_user u ON u.company_id = o.company_id AND u.id = o.user_id
-    LEFT JOIN public.order_item oi ON oi.company_id = o.company_id AND oi.order_id = o.id
-    WHERE o.company_id = ${orgId} AND o.id = ${input.orderId}::bigint
-    GROUP BY o.company_id, o.id, o.customer_id, c.name, o.status, o.ordered_at, u.name
+    JOIN public.customer c ON c.org_id = o.org_id AND c.id = o.customer_id
+    JOIN public.app_user u ON u.org_id = o.org_id AND u.id = o.user_id
+    LEFT JOIN public.order_item oi ON oi.org_id = o.org_id AND oi.order_id = o.id
+    WHERE o.org_id = ${orgId} AND o.id = ${input.orderId}::bigint
+    GROUP BY o.org_id, o.id, o.customer_id, c.name, o.status, o.ordered_at, u.name
   `;
 
   const orderRow = (orderResult as NeonRow[])[0];
@@ -371,8 +371,8 @@ export async function getOrder(
       oi.unit_price,
       (oi.quantity * oi.unit_price)::numeric(12,2) AS line_total
     FROM public.order_item oi
-    JOIN public.product p ON p.company_id = oi.company_id AND p.id = oi.product_id
-    WHERE oi.company_id = ${orgId} AND oi.order_id = ${input.orderId}::bigint
+    JOIN public.product p ON p.org_id = oi.org_id AND p.id = oi.product_id
+    WHERE oi.org_id = ${orgId} AND oi.order_id = ${input.orderId}::bigint
     ORDER BY oi.id
   `;
 
