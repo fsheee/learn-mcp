@@ -1,0 +1,44 @@
+
+{
+  "name": "learn-mcp-step-07",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-07",
+  "kv_namespaces": [
+    {
+      "binding": "SETTINGS_KV",
+      "id": "6db4314893334ab28084323b34b232c3"
+    }
+  ],
+  "hyperdrive": [
+    {
+      "binding": "HYPERDRIVE",
+      // Placeholder: replace with the Step 07 shared Hyperdrive config once it
+      // is created. Do not reuse the Step 06 config: it uses the owner role and
+      // has query caching enabled.
+      "id": "00000000000000000000000000000000"
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "AUTH_D1",
+      "database_name": "learn-mcp-step-07-auth",
+      "database_id": "036245c6-2c32-4311-81db-36e5e614cd05",
+      // D1's auth migrations live in their own folder; migrations/ holds the
+      // Neon Postgres files, which are not SQLite.
+      "migrations_dir": "migrations/d1"
+    }
+  ],
+  "vars": {
+    "BETTER_AUTH_URL": "https://learn-mcp-step-07.fsheekhi.workers.dev"
+  },
+  "alias": {
+    "zod/v4": "zod"
+  },
+  "secrets": {
+    
+    "required": [
+      "BETTER_AUTH_SECRET",
+      "RESEND_API_KEY"
+    ]
+  }
+}

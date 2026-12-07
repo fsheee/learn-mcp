@@ -30,8 +30,7 @@
     
     "required": [
       "BETTER_AUTH_SECRET",
-      "RESEND_API_KEY",
-      "DATABASE_URL"
+      "RESEND_API_KEY"
     ]
   }
 }

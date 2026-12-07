@@ -82,6 +82,17 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
     });
   }
 
+  function getSqlState(error: unknown): string | undefined {
+    if (!error || typeof error !== "object" || !("code" in error)) {
+      return undefined;
+    }
+
+    const code = error.code;
+    return typeof code === "string" && /^[0-9A-Z]{5}$/.test(code)
+      ? code
+      : undefined;
+  }
+
   // --- Tool 1: describe_schema — read-only system catalog ---
   server.registerTool(
     "describe_schema",
@@ -242,7 +253,10 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
           structuredContent: { customers: result.customers, total: result.total },
         };
       } catch (error) {
-        logSafeFailure("list_customers", error);
+        console.error("list_customers failed", {
+          name: error instanceof Error ? error.name : "UnknownError",
+          sqlstate: getSqlState(error),
+        });
         return {
           content: [{ type: "text", text: "Customers could not be loaded. Please try again." }],
           structuredContent: { error: "list_customers_failed" },

@@ -1,0 +1,43 @@
+# Step 06 notes
+
+Live MCP URL: https://learn-mcp-step-06.fsheekhi.workers.dev/mcp
+
+## Deployment verification
+
+- Production migrations: all Step 06 migration files were already applied successfully.
+- Connector role check: passed. `stockroom_step06_connector` cannot bypass RLS, truncate business tables, or execute `SECURITY DEFINER` functions.
+- Typecheck: passed.
+- Vitest: 7 files and 50 tests passed.
+- Worker deployment: `learn-mcp-step-06` deployed successfully.
+- Hyperdrive binding: `HYPERDRIVE` uses config `5871c508d341427e88c6f5ffb29a4d11`.
+- Hyperdrive query caching: disabled for this database.
+
+The `/mcp` endpoint responds with `401 Unauthorized` to an unauthenticated request, which confirms that the deployed route exists and is protected. Use the OAuth sign-in flow in Claude or ChatGPT before calling tools.
+
+## Prompts
+
+Use these prompts after connecting the live `/mcp` URL:
+
+```text
+List the first page of orders, with at most 20 items. Then use the next cursor to show the next page.
+```
+
+```text
+Show a monthly sales summary for my company.
+```
+
+```text
+Show total sales by product, then by customer.
+```
+
+```text
+Create a confirmed order for a customer and product returned by the list tools. Use only IDs from the current company.
+```
+
+In Cloudflare's logs, successful MCP requests can be confirmed as Worker invocations with binding `HYPERDRIVE` and no direct `DATABASE_URL` binding in the deployed configuration. In Neon, the Hyperdrive dashboard can confirm the connection pool and recent connections for config `5871c508d341427e88c6f5ffb29a4d11`.
+
+What I learned: Hyperdrive pools Neon connections for a Worker, while tenant context and row-level security keep database reads and writes scoped to the verified company.
+
+What was hard and how I got past it: the Vitest pool needed the local Postgres connection string for the Hyperdrive binding; I loaded `.dev.vars` in `vitest.config.ts` and mapped `DATABASE_URL` to Cloudflare's local Hyperdrive environment variable.
+
+What I will learn next on my own: how to separate shared and dedicated tenant databases while preserving the same tool contracts.
