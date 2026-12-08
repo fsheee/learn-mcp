@@ -11,10 +11,9 @@
 
 import { Pool, PoolClient, PoolConfig } from 'pg';
 import { neonConfig } from '@neondatabase/serverless';
-import ws from 'ws';
 
 // Configure the WebSocket constructor for Cloudflare Workers
-neonConfig.webSocketConstructor = ws;
+neonConfig.webSocketConstructor = WebSocket;
 
 let pool: Pool | null = null;
 

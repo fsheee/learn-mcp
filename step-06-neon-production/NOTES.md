@@ -14,7 +14,18 @@ Live MCP URL: https://learn-mcp-step-06.fsheekhi.workers.dev/mcp
 - Hyperdrive binding: `HYPERDRIVE` uses config `5871c508d341427e88c6f5ffb29a4d11`.
 - Hyperdrive query caching: disabled for this database.
 
-The `/mcp` endpoint responds with `401 Unauthorized` to an unauthenticated request, which confirms that the deployed route exists and is protected. Use the OAuth sign-in flow in Claude or ChatGPT before calling tools.
+The `/mcp` endpoint responds with `401 Unauthorized` to an unauthenticated request, which confirms that the deployed route exists and is protected. Use the OAuth sign-in flow in Claude or ChatGPT before calling tools.### 2. Database Permission Issue – list_tables
+
+**Error:** `list_tables` failed with the message: "Table list could not be loaded."
+
+**Reason:** The connector user did not have `SELECT` permission on the `customer` table.
+
+**Fix:** Run the following SQL command:
+
+```sql
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO stockroom_step06_connector;
+
+
 
 ## Prompts
 
@@ -46,3 +57,4 @@ In Cloudflare's logs, successful MCP requests can be confirmed as Worker invocat
 **What was hard and how I got past it:** The Vitest pool needed the local Postgres connection string for the Hyperdrive binding; I loaded `.dev.vars` in `vitest.config.ts` and mapped `DATABASE_URL` to Cloudflare's local Hyperdrive environment variable.
 
 **What I will learn next on my own:** How to separate shared and dedicated tenant databases while preserving the same tool contracts.
+
