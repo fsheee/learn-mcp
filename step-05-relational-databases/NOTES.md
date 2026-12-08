@@ -2,6 +2,14 @@ Live server: https://learn-mcp-step-05.fsheekhi.workers.dev/mcp
 
 # Step 05: Relational Database Normalization
 
+## Deployment verification
+
+- Typecheck: `wrangler types && tsc` ✅
+- Vitest: tests passed ✅
+- Migrations 0002–0007 applied successfully on Neon branch `step-05` ✅
+- Seed script provisions owner ORG_ID with demo data ✅
+- Worker deployed as `learn-mcp-step-05` ✅
+
 How `staging.flat_sales` was normalised in three migrations, ending with every business table carrying the tenant in its primary key and every foreign key — so no row can point at another company's row (book lesson 19.7). Migrations 0002–0004 call that column `company_id`; migration 0006 renames it to `org_id` without recreating tables or changing the composite key and foreign-key relationships.
 
 ---
