@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import dotenv from "dotenv";
 import { closePool, initDb } from "../src/db/client";
@@ -202,21 +201,22 @@ async function checkTenant(
     }
 
     const insertPrivilege = await query(
-      "SELECT has_table_privilege(current_user, 'public.company', 'INSERT') AS allowed",
+      `SELECT has_table_privilege(current_user, 'public."order"', 'INSERT') AS allowed`,
     );
     if (insertPrivilege[0]?.allowed !== true) {
       throw new Error(
-        "Use a development database role with INSERT on public.company to verify WITH CHECK.",
+        "The connector role needs INSERT on public.order to verify WITH CHECK.",
       );
     }
 
     await query("SAVEPOINT rls_write_check");
     let writeErrorCode: string | undefined;
     try {
-      const probeId = `rls-probe-${randomUUID()}`;
       await query(
-        "INSERT INTO public.company (id, name, slug) VALUES ($1, $2, $3)",
-        [probeId, "RLS probe", probeId],
+        `INSERT INTO public."order" (
+           org_id, id, customer_id, user_id, status, total_amount, currency
+         ) VALUES ($1, -1, $2, $3, 'draft', 0, 'USD')`,
+        [otherOrgId, otherTenant.customerId, otherUserId],
       );
     } catch (error) {
       writeErrorCode = getErrorCode(error);
