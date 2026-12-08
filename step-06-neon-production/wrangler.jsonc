@@ -2,6 +2,7 @@
 {
   "name": "learn-mcp-step-06",
   "main": "src/index.ts",
+  "compatibility_flags": ["nodejs_compat"],
   "compatibility_date": "2026-12-06",
   "kv_namespaces": [],
   "hyperdrive": [

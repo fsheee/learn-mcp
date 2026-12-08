@@ -31,9 +31,12 @@ if (!userId) {
 // Mirrors createPersonalCompany() in src/tenant.ts.
 const companyId = explicitCompanyId ?? `company-${userId}`;
 
-const databaseUrl = process.env.DATABASE_URL;
+const databaseUrl = process.env.STEP06_PRODUCTION_DATABASE_URL;
 if (!databaseUrl) {
-  console.error('ERROR: DATABASE_URL is not set in .dev.vars');
+  console.error('ERROR: STEP06_PRODUCTION_DATABASE_URL is not set in .dev.vars');
+  console.error(
+    'Seed with the owner role. DATABASE_URL belongs to the Worker connector role, which cannot run the seed function.',
+  );
   process.exit(1);
 }
 

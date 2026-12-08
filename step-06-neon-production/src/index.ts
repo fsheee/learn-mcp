@@ -8,7 +8,8 @@ import { consentPage, errorPage, signInPage, signUpPage, forgotPasswordPage, res
 import { createServer } from "./server";
 import { contextFromAuthInfo } from "./server";
 import { resolveUserContext } from "./tenant";
-
+import { withRequestPool } from "./db/client";
+import { resolveDatabaseConnectionString } from "./db/connection";
 /**
  * One handler for the whole Worker lifetime. `createMcpHandler` calls the
  * factory once per HTTP request, and the factory builds a fresh MCP server
@@ -25,7 +26,11 @@ const mcpHandler = createMcpHandler(
 );
 
 export default {
-  async fetch(request: Request): Promise<Response> {
+  async fetch(
+    request: Request,
+    _workerEnv: Env,
+    ctx: ExecutionContext,
+  ): Promise<Response> {
     const workerEnv = env as unknown as Env;
     const url = new URL(request.url);
     const auth = createAuth(workerEnv);
@@ -74,7 +79,7 @@ export default {
     }
 
     if (url.pathname === "/mcp") {
-      return handleMcp(request, workerEnv, auth);
+      return handleMcp(request, workerEnv, auth, ctx);
     }
 
     return new Response("Not found", { status: 404 });
@@ -86,7 +91,12 @@ export default {
  * issuer, audience, expiry), then we turn its subject into a company and role
  * before the request reaches any tool.
  */
-async function handleMcp(request: Request, workerEnv: Env, auth: Auth): Promise<Response> {
+async function handleMcp(
+  request: Request,
+  workerEnv: Env,
+  auth: Auth,
+  ctx: ExecutionContext,
+): Promise<Response> {
   const guarded = requireMcpAuth(
     auth,
     async (req, claims) => {
@@ -133,7 +143,16 @@ async function handleMcp(request: Request, workerEnv: Env, auth: Auth): Promise<
     { resource: new URL("/mcp", workerEnv.BETTER_AUTH_URL).toString() },
   );
 
-  return guarded(request);
+  // The request's database pool must not outlive the request: Workers forbid a
+  // later request from reusing a socket this one opened. `withRequestPool`
+  // binds the pool for the whole MCP exchange with AsyncLocalStorage `run`
+  // (Workers do not implement `enterWith`) and closes it after the response,
+  // which also keeps Hyperdrive's server-side pool healthy.
+  return withRequestPool(
+    resolveDatabaseConnectionString(workerEnv),
+    () => guarded(request),
+    (promise) => ctx.waitUntil(promise),
+  );
 }
 
 /** GET shows the form; POST signs the user in and continues the OAuth flow. */

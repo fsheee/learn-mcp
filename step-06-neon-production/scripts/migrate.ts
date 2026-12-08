@@ -3,7 +3,11 @@
  * Migration runner for Neon Postgres.
  * Runs all .sql files in migrations/ (except _migrations.sql) in alphabetical order.
  * Tracks applied migrations in _migrations table.
- * Usage: DATABASE_URL=... tsx scripts/migrate.ts
+ * Usage: npx tsx scripts/migrate.ts [--only <migration-file>]
+ *
+ * Runs as the owner role (STEP06_PRODUCTION_DATABASE_URL), never as the
+ * Worker's connector role: creating and altering roles, grants and policies
+ * needs the owner. The connector role is what the Worker uses at run time.
  */
 
 import { Pool } from 'pg';
@@ -17,9 +21,12 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const MIGRATIONS_DIR = join(__dirname, '../migrations');
 
-const databaseUrl = process.env.DATABASE_URL;
+const databaseUrl = process.env.STEP06_PRODUCTION_DATABASE_URL;
 if (!databaseUrl) {
-  console.error('ERROR: DATABASE_URL environment variable not set');
+  console.error('ERROR: STEP06_PRODUCTION_DATABASE_URL is not set in .dev.vars');
+  console.error(
+    'Migrations must run as the owner role. DATABASE_URL belongs to the Worker connector role and cannot create or alter roles, grants or policies.',
+  );
   process.exit(1);
 }
 
@@ -206,6 +213,18 @@ function splitStatements(content: string): string[] {
 
 async function runMigrations(): Promise<void> {
   console.log('🔄 Running migrations...');
+
+  // Fail loudly if someone points the runner at the Worker's connector role:
+  // it cannot create roles, change grants or own the schema changes.
+  const { rows: identity } = await pool.query<{ current_user: string }>(
+    'SELECT current_user',
+  );
+  if (identity[0]?.current_user === 'stockroom_step06_connector') {
+    throw new Error(
+      'Refusing to run migrations as stockroom_step06_connector; set STEP06_PRODUCTION_DATABASE_URL to the owner role',
+    );
+  }
+
   await ensureMigrationsTable();
   const applied = await getAppliedMigrations();
 

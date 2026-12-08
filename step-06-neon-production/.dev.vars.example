@@ -1,6 +1,8 @@
 BETTER_AUTH_SECRET=replace-with-a-random-32-plus-character-secret
 BETTER_AUTH_URL=http://localhost:8787
 RESEND_API_KEY=
-DATABASE_URL=
-DATABASE_URL_PRODUCTION=
+# Owner connection string, used only by the migration and seed scripts.
 STEP06_PRODUCTION_DATABASE_URL=
+# Connector role connection string, used by the Worker (through Hyperdrive)
+# locally, and by the connector-role and tenant-isolation checks.
+DATABASE_URL=

@@ -5,7 +5,15 @@
  * development fallback.
  */
 
-import { initPool, getPool, query, transaction, closePool, type QueryResult } from './pool';
+import {
+  initPool,
+  getPool,
+  query,
+  transaction,
+  closePool,
+  withRequestPool,
+  type QueryResult,
+} from './pool';
 import { resolveDatabaseConnectionString, type DatabaseBindings } from './connection';
 
 export function initDb(env: DatabaseBindings): void {
@@ -14,4 +22,11 @@ export function initDb(env: DatabaseBindings): void {
 }
 
 // Re-export pool functions for new code
-export { getPool, query, transaction, closePool, type QueryResult };
+export {
+  getPool,
+  query,
+  transaction,
+  closePool,
+  withRequestPool,
+  type QueryResult,
+};

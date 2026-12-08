@@ -77,9 +77,25 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
   }
 
   function logSafeFailure(toolName: string, error: unknown): void {
-    console.error(`${toolName} failed`, {
+    // Logs the reason, not the data: no rows, parameters or connection strings.
+    // Without the message a failure is just `{ name: 'Error' }`, which is
+    // impossible to diagnose from `wrangler tail`.
+    const details: Record<string, unknown> = {
       name: error instanceof Error ? error.name : "UnknownError",
-    });
+      message: error instanceof Error ? error.message : String(error),
+    };
+
+    const sqlState = getSqlState(error);
+    if (sqlState) {
+      details.sqlState = sqlState;
+    }
+
+    const cause = error instanceof Error ? error.cause : undefined;
+    if (cause instanceof Error) {
+      details.cause = cause.message;
+    }
+
+    console.error(`${toolName} failed`, details);
   }
 
   function getSqlState(error: unknown): string | undefined {
