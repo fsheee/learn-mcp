@@ -31,6 +31,12 @@
 - **Issue**: `neon login` timed out in background
 - **Workaround**: Use Neon API key or sign in via browser manually
 
+### 6. Deploy rejected: "Script startup exceeded CPU time limit" (error 10021)
+- **Issue**: `npx wrangler deploy` failed validation with `[code: 10021] Script startup exceeded CPU time limit`. The same bundle (7.4 MB, ~1.1 s of startup CPU) had been accepted for step 06 the day before, so the limit is close and step 07 crossed it.
+- **Root Cause**: Cloudflare gives a Worker about **1 second of CPU time for its top-level scope**, everything that runs before the first request. `src/index.ts` statically imported Better Auth (with the OAuth, organization, cimd and SSO plugins), the MCP SDK, Drizzle and pg, so merely *evaluating* those modules used up the whole budget. `npx wrangler check startup` measured about 1,110 ms locally; the CPU profile showed the time was spread across `zod`, `better-auth`, `@better-auth/core`, `kysely` and the XML stack behind `@better-auth/sso` (`samlify`, `xml-crypto`, `@xmldom/xmldom`), not in our own code.
+- **Fix**: Split the entry point in two. `src/index.ts` is now a thin wrapper that `import()`s `src/worker.ts` on the first request; `src/worker.ts` holds the old handler and all the heavy imports, exported as `handleRequest`. The dynamic import is evaluated once per isolate and then reused, so only the first request on a cold isolate pays the cost. `wrangler deploy` now reports **110 ms** startup, and `wrangler check startup` ~396 ms locally.
+- **Verified**: 93 tests pass after the change; the deployed Worker answers `404` on `/`, `401 missing authorization header` on `/mcp`, and `200` on `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server`.
+
 ---
 
 ## Reflection

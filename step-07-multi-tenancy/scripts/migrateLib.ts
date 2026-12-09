@@ -30,6 +30,20 @@ type ScanState =
  * A semicolon only ends a statement in normal SQL text, never inside a line
  * comment (`-- ... ; ...`), a block comment, a quoted string/identifier or a
  * dollar-quoted function body.
+ *
+ * Dollar-quoted strings in PostgreSQL work as follows:
+ * - Opening: $tag$ (where tag can be empty for $$)
+ * - Closing: $tag$ (same tag)
+ * - DIFFERENT tags can nest: $outer$ ... $inner$ ... $inner$ ... $outer$
+ * - SAME tag cannot nest: the first closing $tag$ ends the current string
+ *
+ * We track a stack of open dollar tags. When we see a dollar tag:
+ * - If not in dollar-quote mode: push tag, enter dollar-quote mode
+ * - If in dollar-quote mode and tag matches top of stack: pop, exit if empty
+ * - If in dollar-quote mode and tag differs from top: push (nest with different tag)
+ * - If in dollar-quote mode and tag matches top but we're already inside: this is the closing tag (pop)
+ *
+ * A semicolon splits only when the stack is empty (not inside any dollar-quoted region).
  */
 export function splitStatements(content: string): string[] {
   const normalized = content.replace(/\r\n/g, "\n");
@@ -38,7 +52,8 @@ export function splitStatements(content: string): string[] {
   let current = "";
   let state: ScanState = "normal";
   let blockDepth = 0;
-  let dollarTag = "";
+  // Stack of open dollar tags (e.g. "$$", "$tag$")
+  const dollarTagStack: string[] = [];
   // True once the current chunk contains something other than whitespace and
   // comments, so comment-only chunks are not sent to PostgreSQL.
   let hasCode = false;
@@ -55,7 +70,6 @@ export function splitStatements(content: string): string[] {
 
     if (state === "blockComment") {
       current += char;
-      // PostgreSQL block comments can nest.
       if (char === "/" && next === "*") {
         blockDepth++;
         current += next;
@@ -92,10 +106,29 @@ export function splitStatements(content: string): string[] {
     }
 
     if (state === "dollarQuote") {
-      if (normalized.startsWith(dollarTag, i)) {
-        current += dollarTag;
-        i += dollarTag.length - 1;
-        state = "normal";
+      // In dollar-quoted state: check for dollar tag at current position
+      const tagMatch = char === "$"
+        ? (next === "$"
+            ? "$$"
+            : /^\$[A-Za-z_][A-Za-z0-9_]*\$/.exec(normalized.slice(i))?.[0])
+        : null;
+
+      if (tagMatch) {
+        const topTag = dollarTagStack[dollarTagStack.length - 1];
+        if (tagMatch === topTag) {
+          // Closing tag for current level
+          current += tagMatch;
+          i += tagMatch.length - 1;
+          dollarTagStack.pop();
+          if (dollarTagStack.length === 0) {
+            state = "normal";
+          }
+        } else {
+          // Different tag - nested dollar quote
+          dollarTagStack.push(tagMatch);
+          current += tagMatch;
+          i += tagMatch.length - 1;
+        }
       } else {
         current += char;
       }
@@ -129,21 +162,21 @@ export function splitStatements(content: string): string[] {
       continue;
     }
     if (char === "$") {
+      // Check for dollar quote opening
       if (next === "$") {
         state = "dollarQuote";
-        dollarTag = "$$";
+        dollarTagStack.push("$$");
         current += "$$";
         i++;
         hasCode = true;
         continue;
       }
-      // Tagged dollar quote: $tag$ ... $tag$
       const tag = /^\$[A-Za-z_][A-Za-z0-9_]*\$/.exec(normalized.slice(i));
       if (tag) {
-        dollarTag = tag[0];
         state = "dollarQuote";
-        current += dollarTag;
-        i += dollarTag.length - 1;
+        dollarTagStack.push(tag[0]);
+        current += tag[0];
+        i += tag[0].length - 1;
         hasCode = true;
         continue;
       }
@@ -151,10 +184,13 @@ export function splitStatements(content: string): string[] {
 
     current += char;
     if (char === ";") {
-      if (hasCode && current.trim().length > 0) statements.push(current.trim());
-      current = "";
-      hasCode = false;
-      continue;
+      // Only split on semicolon if we're not inside any dollar-quoted string
+      if (dollarTagStack.length === 0) {
+        if (hasCode && current.trim().length > 0) statements.push(current.trim());
+        current = "";
+        hasCode = false;
+        continue;
+      }
     }
     if (!/\s/.test(char)) hasCode = true;
   }
@@ -245,20 +281,65 @@ export async function applyMigrations(
       console.log(`📝 Applying ${file} (${statements.length} statements)...`);
       const client = await pool.connect();
       try {
-        await client.query("BEGIN");
-        await client.query(
-          "SELECT set_config('app.tenant_id', $1, true)",
-          [orgId],
-        );
-        for (const statement of statements) {
-          await client.query(statement);
+        // Determine if this migration starts with DO $$ at the top level.
+        // Such files contain PL/pgSQL blocks with BEGIN/END inside DO $$ ... $$,
+        // which conflict with the runner's explicit BEGIN/COMMIT transaction.
+        // We check if the first non-comment, non-whitespace SQL starts with "DO $$".
+        function firstStatementStartsWithDollarBlock(sql: string): boolean {
+          const trimmed = sql.trim();
+          let i = 0;
+          while (i < trimmed.length) {
+            if (trimmed[i] === "-" && trimmed[i + 1] === "-") {
+              while (i < trimmed.length && trimmed[i] !== "\n") i++;
+            } else if (trimmed[i] === "/" && trimmed[i + 1] === "*") {
+              i += 2;
+              while (i < trimmed.length - 1) {
+                if (trimmed[i] === "*" && trimmed[i + 1] === "/") {
+                  i += 2;
+                  break;
+                }
+                i++;
+              }
+            } else if (/\s/.test(trimmed[i])) {
+              i++;
+            } else {
+              break;
+            }
+          }
+          return trimmed.slice(i).startsWith("DO $$");
         }
-        await client.query(`INSERT INTO _migrations (id) VALUES ($1)`, [id]);
-        const appliedAfter = await client.query<{ id: string }>(
-          "SELECT id FROM _migrations",
-        );
-        await client.query("COMMIT");
-        for (const row of appliedAfter.rows) applied.add(row.id);
+
+        const isDollarBlock = firstStatementStartsWithDollarBlock(content);
+
+        if (isDollarBlock) {
+          // For DO $$ block files: execute the entire file content as a single
+          // query without the runner's BEGIN/COMMIT. The DO blocks contain their
+          // own BEGIN/END (PL/pgSQL syntax), which PostgreSQL rejects inside an
+          // explicit transaction. We set the tenant config first, then run the
+          // full content, then record the migration.
+          await client.query(
+            "SELECT set_config('app.tenant_id', $1, true)",
+            [orgId],
+          );
+          await client.query(content);
+          await client.query(`INSERT INTO _migrations (id) VALUES ($1)`, [id]);
+        } else {
+          // Normal migrations: wrap in explicit transaction as before.
+          await client.query("BEGIN");
+          await client.query(
+            "SELECT set_config('app.tenant_id', $1, true)",
+            [orgId],
+          );
+          for (const statement of statements) {
+            await client.query(statement);
+          }
+          await client.query(`INSERT INTO _migrations (id) VALUES ($1)`, [id]);
+          const appliedAfter = await client.query<{ id: string }>(
+            "SELECT id FROM _migrations",
+          );
+          await client.query("COMMIT");
+          for (const row of appliedAfter.rows) applied.add(row.id);
+        }
         console.log(`✅ Applied ${file}`);
         appliedCount++;
       } catch (error) {
