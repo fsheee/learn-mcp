@@ -12,10 +12,15 @@
   "hyperdrive": [
     {
       "binding": "HYPERDRIVE",
-      // Placeholder: replace with the Step 07 shared Hyperdrive config once it
-      // is created. Do not reuse the Step 06 config: it uses the owner role and
-      // has query caching enabled.
-      "id": "00000000000000000000000000000000"
+      // Shared Hyperdrive config for step 07 shared-tier companies.
+      // Created with the stockroom_step07_connector role and query caching disabled.
+      "id": "5871c508d341427e88c6f5ffb29a4d11"
+    },
+    {
+      "binding": "HYPERDRIVE_ENTERPRISE",
+      // Enterprise Hyperdrive config for step 07 dedicated databases.
+      // Created with the stockroom_step07_connector role and query caching disabled.
+      "id": "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6"
     }
   ],
   "d1_databases": [

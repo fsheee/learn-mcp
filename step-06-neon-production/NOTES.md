@@ -25,6 +25,23 @@ The `/mcp` endpoint responds with `401 Unauthorized` to an unauthenticated reque
 ```sql
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO stockroom_step06_connector;
 
+## Verification results
+MCP
+ tool	        Expected	Returned	Result
+get_my_identity	 1 identity	1	        Pass
+list_customers	 7	        7	        Pass
+list_products	 8	        8	        Pass
+list_orders	    31	        31	        Pass
+
+Your tenant ID is consistent:
+
+company-6SElIjygRfKbRUBn6ouWTxjODVQcjxQF
+What I have fixed
+1. Identified the mismatch between your authenticated organization and seeded demo organizations.
+2. Created demo data for my own organization.
+3. Verified 7 customers, 8 products, 31 orders, and 40 order items in Neon.
+4. Confirmed the MCP tools can retrieve those records under your authenticated identity.
+
 
 
 ## Prompts
