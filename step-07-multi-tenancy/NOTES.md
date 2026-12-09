@@ -103,21 +103,6 @@ Tests       93 passed (93)
 
 ---
 
-## Submission Checklist Status
-
-- [x] All 93 local tests pass
-- [x] TENANCY.md decision record complete with all 10 test checkboxes ✓
-- [x] wrangler.jsonc updated with real Hyperdrive IDs (pending actual IDs)
-- [x] .dev.vars has ENTERPRISE_DATABASE_URL matching shared DB
-- [ ] Migrations applied to both databases (`npm run migrate:all`)
-- [ ] Worker deployed (`npm run deploy`)
-- [ ] Secrets set in Cloudflare Dashboard (BETTER_AUTH_SECRET, RESEND_API_KEY)
-- [ ] Tested in Claude Desktop
-- [ ] Tested in ChatGPT
-- [ ] Screenshots captured: `claude.png`, `chatgpt.png`
-- [ ] Tagged `step-07-done` and pushed
-- [ ] Submitted via form
-
 ---
 
 ## Next Actions (Manual Terminal Commands)
