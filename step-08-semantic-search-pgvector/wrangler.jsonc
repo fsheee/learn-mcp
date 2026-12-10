@@ -31,7 +31,8 @@
 		}
 	],
 	"vars": {
-		"BETTER_AUTH_URL": "https://learn-mcp-step-08.fsheekhi.workers.dev"
+		"BETTER_AUTH_URL": "https://learn-mcp-step-08.fsheekhi.workers.dev",
+		"RETRIEVAL_SIMILARITY_THRESHOLD": "0.57"
 	},
 	"ai": {
 		"binding": "AI"

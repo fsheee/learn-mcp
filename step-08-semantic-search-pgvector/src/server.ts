@@ -28,6 +28,16 @@ import {
   compareDesigns,
 } from "./tools/businessQuestions";
 import {
+  embedWithWorkerBinding,
+  findProductsByVector,
+  findProductsInputSchema,
+  findProductsOutputSchema,
+  searchPolicyByVector,
+  searchSalesPolicyInputSchema,
+  searchSalesPolicyOutputSchema,
+  similarityThreshold,
+} from "./tools/semanticSearch";
+import {
   CompanySettingsValidationError,
   getCompanySettings,
   updateCompanySettings,
@@ -47,7 +57,7 @@ import { COMPANY_SETTINGS_RESOURCE_URI, SCHEMA_RESOURCE_URI } from "./resources"
 import type { QueryExecutor } from "./db/query";
 import type { UserContext } from "./tenant";
 
-const SERVER_NAME = "learn-mcp-step-07";
+const SERVER_NAME = "learn-mcp-step-08";
 
 /** Turns a company/user context into the AuthInfo `extra` the factory reads. */
 export function contextFromAuthInfo(
@@ -76,7 +86,7 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
     { name: SERVER_NAME, version: "0.1.0" },
     {
       instructions:
-        "This is a Stockroom sales server. Business data lives in Neon Postgres. Use describe_schema to see tables, list_tables for table names, and sales tools to query customers, products and orders. Every tool acts for one company, taken from the caller's verified token; no tool accepts a company or user ID. Use get_my_identity to see the company and isolation tier, list_my_companies to see the others you belong to, and the company tools for settings and membership. To work in another company, the user chooses it in a browser and reconnects; you cannot change it.",
+        "This is a Stockroom sales server. Business data lives in Neon Postgres. Use describe_schema to see tables, list_tables for table names, sales tools to query customers, products and orders, search_sales_policy to find cited policy passages, and find_products to search product descriptions by meaning. Every tool acts for one company, taken from the caller's verified token; no tool accepts a company or user ID. Use get_my_identity to see the company and isolation tier, list_my_companies to see the others you belong to, and the company tools for settings and membership. To work in another company, the user chooses it in a browser and reconnects; you cannot change it.",
     },
   );
 
@@ -914,6 +924,98 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
           "The member could not be removed. Please try again.",
           error,
         );
+      }
+    },
+  );
+
+  // --- Tool 19: search_sales_policy — tenant-scoped vector search ---
+  server.registerTool(
+    "search_sales_policy",
+    {
+      description:
+        "Search your company's sales policies by meaning. Returns up to three passages with the source document and line. If no passage meets the similarity threshold, it abstains; do not infer a policy answer from unrelated information.",
+      inputSchema: searchSalesPolicyInputSchema,
+      outputSchema: searchSalesPolicyOutputSchema,
+      annotations: { readOnlyHint: true },
+    },
+    async (input): Promise<CallToolResult> => {
+      try {
+        const embedding = await embedWithWorkerBinding(env.AI, input.question);
+        const threshold = similarityThreshold(
+          env.RETRIEVAL_SIMILARITY_THRESHOLD,
+        );
+        const result = await forTenant(ctx, ({ query }) =>
+          searchPolicyByVector(query, ctx.orgId, embedding, threshold),
+        );
+        const text = result.abstained
+          ? result.message
+          : result.passages
+              .map(
+                (passage) =>
+                  `${passage.document} (${passage.path}), line ${passage.line} (${passage.similarity.toFixed(3)}): ${passage.content}`,
+              )
+              .join("\n");
+        return {
+          content: [{ type: "text", text }],
+          structuredContent: result,
+        };
+      } catch (error) {
+        logSafeFailure("search_sales_policy", error);
+        return {
+          content: [
+            {
+              type: "text",
+              text: "The policy search could not be completed. Please try again.",
+            },
+          ],
+          isError: true,
+        };
+      }
+    },
+  );
+
+  // --- Tool 20: find_products — tenant-scoped product similarity ---
+  server.registerTool(
+    "find_products",
+    {
+      description:
+        "Find products in your company by describing what you need. Results include the product name, SKU, description and similarity; no company or user ID is accepted.",
+      inputSchema: findProductsInputSchema,
+      outputSchema: findProductsOutputSchema,
+      annotations: { readOnlyHint: true },
+    },
+    async (input): Promise<CallToolResult> => {
+      try {
+        const embedding = await embedWithWorkerBinding(env.AI, input.query);
+        const threshold = similarityThreshold(
+          env.RETRIEVAL_SIMILARITY_THRESHOLD,
+        );
+        const result = await forTenant(ctx, ({ query }) =>
+          findProductsByVector(query, ctx.orgId, embedding, threshold),
+        );
+        const text = result.abstained
+          ? result.message
+          : result.products
+              .map(
+                (product) =>
+                  `${product.name} (${product.sku}) — ${product.description} (${product.similarity.toFixed(3)})`,
+              )
+              .join("\n");
+        return {
+          content: [{ type: "text", text }],
+          structuredContent: result,
+        };
+      } catch (error) {
+        logSafeFailure("find_products", error);
+        return {
+          content: [
+            {
+              type: "text",
+              text: "The product search could not be completed. Please try again.",
+            },
+          ],
+          isError: true,
+        };
       }
     },
   );

@@ -51,7 +51,7 @@ CREATE POLICY policy_passages_org_isolation ON public.policy_passages
 -- HNSW index with 1,024 dimensions, ef_construction=128, M=16
 -- This is created lazily; see step-08 scripts for when to create/update it.
 CREATE INDEX IF NOT EXISTS policy_passages_embedding_idx
-  ON public.policy_passages (embedding vector_cosine_ops);
+  ON public.policy_passages USING hnsw (embedding vector_cosine_ops);
 -- HNSW index for fast similarity search on cosine distance.
 -- To tune after data is loaded, run:
 --   ALTER INDEX policy_passages_embedding_idx SET (hnsw.ef_construction = 128, hnsw.m = 16);
