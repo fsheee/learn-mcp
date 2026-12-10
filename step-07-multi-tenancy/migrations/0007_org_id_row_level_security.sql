@@ -12,27 +12,29 @@ ALTER TABLE staging.flat_sales RENAME COLUMN company_id TO org_id;
 
 DO $$
 DECLARE
-  relation_name REGCLASS;
-  relations REGCLASS[] := ARRAY[
-    'public.company'::REGCLASS,
-    'public.app_user'::REGCLASS,
-    'public.category'::REGCLASS,
-    'public.customer'::REGCLASS,
-    'public.product'::REGCLASS,
-    'public."order"'::REGCLASS,
-    'public.order_item'::REGCLASS,
-    'staging.flat_sales'::REGCLASS
+  relation_name TEXT;
+  relations TEXT[] := ARRAY[
+    'public.company',
+    'public.app_user',
+    'public.category',
+    'public.customer',
+    'public.product',
+    'public."order"',
+    'public.order_item',
+    'staging.flat_sales'
   ];
 BEGIN
   FOREACH relation_name IN ARRAY relations LOOP
-    EXECUTE format('ALTER TABLE %s ENABLE ROW LEVEL SECURITY', relation_name);
-    EXECUTE format('ALTER TABLE %s FORCE ROW LEVEL SECURITY', relation_name);
-    EXECUTE format(
-      'CREATE POLICY tenant_isolation ON %s
-       USING (org_id = current_setting(''app.tenant_id'', true))
-       WITH CHECK (org_id = current_setting(''app.tenant_id'', true))',
-      relation_name
-    );
+    IF to_regclass(relation_name) IS NOT NULL THEN
+      EXECUTE format('ALTER TABLE %s ENABLE ROW LEVEL SECURITY', relation_name);
+      EXECUTE format('ALTER TABLE %s FORCE ROW LEVEL SECURITY', relation_name);
+      EXECUTE format(
+        'CREATE POLICY tenant_isolation ON %s
+         USING (org_id = current_setting(''app.tenant_id'', true))
+         WITH CHECK (org_id = current_setting(''app.tenant_id'', true))',
+        relation_name
+      );
+    END IF;
   END LOOP;
 END
 $$;
@@ -78,9 +80,23 @@ DECLARE
   destination_customer_id BIGINT;
   destination_order_id BIGINT;
   copy_order_items BOOLEAN;
+  demo_exists BOOLEAN;
 BEGIN
   IF p_org_id = 'org_demo' THEN
     RAISE EXCEPTION 'Refusing to copy the demo company into itself';
+  END IF;
+
+  -- Check if demo data exists in source tables before attempting to copy
+  SELECT EXISTS (
+    SELECT 1 FROM information_schema.tables
+    WHERE table_schema = 'public' AND table_name = 'company'
+  ) AND EXISTS (
+    SELECT 1 FROM public.company WHERE id = 'org_demo'
+  ) INTO demo_exists;
+
+  IF NOT demo_exists THEN
+    RAISE NOTICE 'Demo tenant (org_demo) not found in public.company, skipping demo data copy';
+    RETURN;
   END IF;
 
   PERFORM set_config('app.tenant_id', 'org_demo', true);
