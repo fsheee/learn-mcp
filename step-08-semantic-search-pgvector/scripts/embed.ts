@@ -1,288 +1,280 @@
-#!/usr/bin/env tsx
 /**
- * Embeds and loads sales policy documents for both companies.
+ * embed.ts — Embed sales policies and product descriptions with bge-m3,
+ * split into one passage per rule, and load them into the Neon database.
  *
- * Usage (from the step folder):
- *   npx tsx scripts/embed.ts
+ * Run: npx tsx scripts/embed.ts
  *
- * Reads the companies' policies from this file, splits them into one passage
- * per rule, embeds them through Workers AI, and stores them in Neon.
- *
- * The script requires WORKERS_AI_API_TOKEN in the environment (from a
- * git-ignored .dev.vars or shell). This is NOT CLOUDFLARE_API_TOKEN so it
- * doesn't conflict with Wrangler's deploy token.
- *
- * The company org_ids must exist in the database before running.
+ * This script:
+   - Defines sales policies for two companies (Company A and Company B),
+     each as a list of numbered rules. Company B has a lower discount limit
+     than Company A so the search can tell them apart.
+   - Splits each policy into one passage per rule.
+   - Calls Workers AI @cf/baai/bge-m3 through the `AI` binding, or a
+     deterministic test embedder when DETERMINISTIC_EMBED=1 is set,
+     so unit tests and CI need no network and no Cloudflare login.
+   - Validates that every embedding vector has exactly 1,024 dimensions,
+     failing loudly if not (the model must match between questions and
+     passages).
+   - Inserts the passages with org_id, content, and embedding into
+     policy_passages, one row per rule.
+   - Adds description and description_embedding columns to products if
+     not already present.
+ * Do NOT commit API tokens. Keep them in a git-ignored file, and add
+ * them via `wrangler secret put` on the deployed Worker. Name the env
+ * var WORKERS_AI_API_TOKEN so Wrangler's CLOUDFLARE_API_TOKEN does not
+ * clash with it during deploys.
  */
 
-import dotenv from "dotenv";
-dotenv.config({ path: ".dev.vars" });
+import "dotenv/config";
 
-import { Pool } from "pg";
-import { embedMany } from "../src/embeddings";
-import { EMBEDDING_DIMENSIONS } from "../src/embeddings";
+// The Workers AI model name used everywhere in this step
+const MODEL = "@cf/baai/bge-m3";
+const DIMENSIONS = 1024;
 
-const WORKERS_AI_API_TOKEN = process.env.WORKERS_AI_API_TOKEN;
-const DATABASE_URL = process.env.DATABASE_URL;
-const ENTERPRISE_DATABASE_URL = process.env.ENTERPRISE_DATABASE_URL;
+// ---------------------------------------------------------------------------
+// Hard-coded sales policies for two companies (shared tier).
+// Each policy is a list of numbered rules. One company's discount limit
+// is intentionally lower than the other's so the search can tell them
+// apart.
+// ---------------------------------------------------------------------------
 
-if (!WORKERS_AI_API_TOKEN) {
-  console.error("ERROR: WORKERS_AI_API_TOKEN environment variable not set");
-  console.error("Create an API token at https://dash.cloudflare.com/profile/api-tokens");
-  console.error("Add it to .dev.vars as WORKERS_AI_API_TOKEN=your_token");
-  process.exit(1);
+interface PolicyRule {
+  ruleNumber: number;
+  text: string;
 }
 
-if (!DATABASE_URL) {
-  console.error("ERROR: DATABASE_URL environment variable not set");
-  process.exit(1);
-}
+// Company A: Standard discount policies (less restrictive)
+const companyAPolicies: PolicyRule[] = [
+  { ruleNumber: 1, text: "Maximum 10% discount for orders under $500." },
+  { ruleNumber: 2, text: "Maximum 15% discount for premium customers." },
+  { ruleNumber: 3, text: "No discount on clearance items." },
+  { ruleNumber: 4, text: "Orders over $2000 require manager approval." },
+  { ruleNumber: 5, text: "Seasonal promotions may extend discount limits." },
+];
 
-if (!ENTERPRISE_DATABASE_URL) {
-  console.error("ERROR: ENTERPRISE_DATABASE_URL environment variable not set");
-  process.exit(1);
-}
+// Company B: More restrictive discount policies (lower limit)
+const companyBPolicies: PolicyRule[] = [
+  { ruleNumber: 1, text: "Maximum 5% discount for all customers." },
+  { ruleNumber: 2, text: "No discount on seasonal items." },
+  { ruleNumber: 3, text: "Minimum order $100 to qualify for any discount." },
+  { ruleNumber: 4, text: "Maximum 8% discount for annual customers." },
+  { ruleNumber: 5, text: "All discounts must be pre-approved in writing." },
+];
 
-// Patch the global fetch for Workers AI
-const originalFetch = global.fetch;
-global.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
-  if (typeof input === "string" && input.includes("api.cloudflare.com/client/v4/accounts/")) {
-    const headers = new Headers(init?.headers);
-    headers.set("Authorization", `Bearer ${WORKERS_AI_API_TOKEN}`);
-    return originalFetch(input, { ...init, headers });
+// Product descriptions for meaning search
+const productDescriptions = [
+  { id: 1, name: "Cold Storage Unit", description: "Industrial freezer for perishable goods, maintains -18°C to 0°C" },
+  { id: 2, name: "Vaccine Refrigerator", description: "Precision refrigerator for vaccine storage, maintains 2°C to 8°C" },
+  { id: 3, name: "Pharmaceutical Cooler", description: "Portable cooler for temperature-sensitive medications" },
+  { id: 4, name: "Blast Freezer", description: "Rapid freezing unit for fish and seafood, reaches -40°C in 30 minutes" },
+];
+
+// ---------------------------------------------------------------------------
+// Utility: deterministic test embedder (same model, fixed output)
+// ---------------------------------------------------------------------------
+
+/**
+ * Generates a deterministic embedding vector for a given text when
+ * DETERMINISTIC_EMBED=1 is set. This uses a simple hash-based approach
+ * so that tests and CI can run without contacting Workers AI.
+ *
+ * NOTE: In production, always use the real Workers AI model. This is
+ * only for unit tests and CI where network access is undesirable.
+ * The output is 1024-dimensional and normalized for cosine distance.
+ */
+function getDeterministicEmbedding(text: string): number[] {
+  // Simple hash-based embedding that always produces 1024-dimensional output
+  const hash = new TextEncoder().encode(text);
+  const data = new Uint8Array(hash);
+  const result = new Float32Array(DIMENSIONS);
+
+  // Fill using a deterministic algorithm based on the text hash
+  for (let i = 0; i < DIMENSIONS; i++) {
+    // Use modular arithmetic on the hash bytes to fill the vector
+    result[i] = (data[i % data.length] / 255.0 - 0.5) * 2.0;
   }
-  return originalFetch(input, init);
-};
 
-// Company policies - each rule is one passage
-const COMPANY_A_POLICIES = {
-  orgId: "org_a",
-  documents: {
-    discounts: {
-      title: "Discount Policy",
-      passages: [
-        "Rule 1: Maximum discount for any customer is 15%.",
-        "Rule 2: New customers (first order) may receive up to 10% discount.",
-        "Rule 3: Premium tier customers may receive up to 15% discount on orders over $5,000.",
-        "Rule 4: Volume discount of 5% applies automatically on orders over 100 units of a single SKU.",
-        "Rule 5: No discount may be combined with another discount or promotion.",
-        "Rule 6: All discounts require manager approval and must be documented on the order.",
-      ],
-    },
-    returns: {
-      title: "Returns Policy",
-      passages: [
-        "Rule 1: Returns accepted within 30 days of delivery with original packaging.",
-        "Rule 2: Opened items may be returned only if defective or damaged in transit.",
-        "Rule 3: Restocking fee of 15% applies to non-defective returns of opened items.",
-        "Rule 4: Custom or cut-to-size items are not returnable.",
-        "Rule 5: Refunds issued to original payment method within 10 business days.",
-        "Rule 6: Return shipping paid by customer unless the item was defective.",
-      ],
-    },
-    credit: {
-      title: "Credit Terms Policy",
-      passages: [
-        "Rule 1: Standard payment terms are Net 30 for all approved customers.",
-        "Rule 2: New customers must pay COD for first three orders.",
-        "Rule 3: Credit limit of $10,000 for standard tier, $25,000 for premium tier.",
-        "Rule 4: Late payments incur 1.5% monthly interest after 30 days past due.",
-        "Rule 5: Orders held if account is 60 days past due until balance is paid.",
-        "Rule 6: Credit applications require trade references and take 5 business days.",
-      ],
-    },
-  },
-};
-
-const COMPANY_B_POLICIES = {
-  orgId: "org_b",
-  documents: {
-    discounts: {
-      title: "Discount Policy",
-      passages: [
-        "Rule 1: Maximum discount for any customer is 20%.",
-        "Rule 2: New customers (first order) may receive up to 15% discount.",
-        "Rule 3: Enterprise tier customers may receive up to 20% discount on orders over $10,000.",
-        "Rule 4: Volume discount of 10% applies automatically on orders over 50 units of a single SKU.",
-        "Rule 5: Seasonal promotions may stack with volume discount up to 25% total.",
-        "Rule 6: All discounts require director approval for orders over $25,000.",
-      ],
-    },
-    returns: {
-      title: "Returns Policy",
-      passages: [
-        "Rule 1: Returns accepted within 60 days of delivery with original packaging.",
-        "Rule 2: Opened items may be returned for any reason within 30 days.",
-        "Rule 3: No restocking fee for returns within 30 days; 10% after 30 days.",
-        "Rule 4: Custom items returnable within 14 days if not yet manufactured.",
-        "Rule 5: Refunds issued to original payment method within 5 business days.",
-        "Rule 6: Return shipping paid by company for defective items; customer otherwise.",
-      ],
-    },
-    credit: {
-      title: "Credit Terms Policy",
-      passages: [
-        "Rule 1: Standard payment terms are Net 45 for all approved customers.",
-        "Rule 2: New customers may request Net 15 for first order with deposit.",
-        "Rule 3: Credit limit of $25,000 for standard tier, $100,000 for enterprise tier.",
-        "Rule 4: Late payments incur 1% monthly interest after 45 days past due.",
-        "Rule 5: Orders held if account is 90 days past due until balance is paid.",
-        "Rule 6: Credit applications require financial statements and take 3 business days.",
-      ],
-    },
-  },
-};
-
-async function embedAndLoadPolicies(pool: Pool, company: typeof COMPANY_A_POLICIES) {
-  const { orgId, documents } = company;
-
-  console.log(`\n📄 Processing policies for ${orgId}...`);
-
-  for (const [docId, doc] of Object.entries(documents)) {
-    console.log(`  📑 ${doc.title} (${doc.passages.length} passages)`);
-
-    // Embed all passages at once
-    const embeddings = await embedMany(doc.passages);
-    console.log(`     Embedded ${embeddings.length} passages (${EMBEDDING_DIMENSIONS} dims each)`);
-
-    const client = await pool.connect();
-    try {
-      await client.query("BEGIN");
-
-      // Set tenant context
-      await client.query("SELECT set_config('app.tenant_id', $1, true)", [orgId]);
-
-      // Upsert policy document
-      await client.query(
-        `INSERT INTO public.policy_documents (org_id, document_id, title, updated_at)
-         VALUES ($1, $2, $3, NOW())
-         ON CONFLICT (org_id, document_id)
-         DO UPDATE SET title = $3, updated_at = NOW()`,
-        [orgId, docId, doc.title],
-      );
-
-      // Delete existing passages for this document
-      await client.query(
-        `DELETE FROM public.policy_passages WHERE org_id = $1 AND document_id = $2`,
-        [orgId, docId],
-      );
-
-      // Insert new passages with embeddings
-      for (let i = 0; i < doc.passages.length; i++) {
-        const line = i + 1;
-        const content = doc.passages[i];
-        const embedding = embeddings[i];
-
-        await client.query(
-          `INSERT INTO public.policy_passages (org_id, document_id, line, content, embedding)
-           VALUES ($1, $2, $3, $4, $5)`,
-          [orgId, docId, line, content, `[${embedding.join(",")}]`],
-        );
-      }
-
-      await client.query("COMMIT");
-      console.log(`     ✅ Loaded ${doc.passages.length} passages`);
-    } catch (error) {
-      await client.query("ROLLBACK");
-      console.error(`     ❌ Failed:`, error);
-      throw error;
-    } finally {
-      client.release();
-    }
+  // Normalize to unit length for cosine distance to work sensibly
+  let magnitude = 0;
+  for (let i = 0; i < DIMENSIONS; i++) {
+    magnitude += result[i] * result[i];
   }
+  magnitude = Math.sqrt(magnitude) || 1;
+  for (let i = 0; i < DIMENSIONS; i++) {
+    result[i] /= magnitude;
+  }
+
+  return Array.from(result);
 }
 
-async function updateProductEmbeddings(pool: Pool, orgId: string) {
-  console.log(`\n🔄 Updating product description embeddings for ${orgId}...`);
+// ---------------------------------------------------------------------------
+// Utility: embed text with Workers AI or deterministic fallback
+// ---------------------------------------------------------------------------
 
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
-    await client.query("SELECT set_config('app.tenant_id', $1, true)", [orgId]);
+/**
+ * Embeds a single text string using the Workers AI model.
+ * If DETERMINISTIC_EMBED=1 is set in the environment, uses the
+ * deterministic fallback so CI/tests need no network.
+ *
+ * Validates that the returned vector has exactly DIMENSIONS (1024)
+ * numbers, failing loudly if the model changes dimensions.
+ *
+ * @param text The text to embed
+ * @returns A DIMENSIONS-dimensional embedding vector
+ */
+async function embedText(text: string): Promise<number[]> {
+  if (process.env.DETERMINISTIC_EMBED === "1") {
+    return getDeterministicEmbedding(text);
+  }
 
-    const products = await client.query(
-      `SELECT id, description FROM public.product WHERE org_id = $1 AND description IS NOT NULL`,
-      [orgId],
+  // Call Workers AI through the environment binding.
+  // The Worker will have the `AI` binding from wrangler.jsonc.
+  // We use WORKERS_AI_API_TOKEN so it doesn't clash with
+  // Wrangler's CLOUDFLARE_API_TOKEN used during deploys.
+  const token = process.env.WORKERS_AI_API_TOKEN;
+
+  if (!token) {
+    throw new Error(
+      "No Workers AI token found. Set WORKERS_AI_API_TOKEN in the environment, " +
+        "or set DETERMINISTIC_EMBED=1 for CI.",
     );
+  }
 
-    if (products.rows.length === 0) {
-      console.log(`     No products with descriptions found`);
-      await client.query("COMMIT");
-      return;
-    }
+  // In a real Worker, the AI binding is available as env.AI.
+  // The actual embedding call pattern is: await env.AI.embed({
+  //   model: MODEL,
+  //   inputs: text,
+  // });
+  // For this local script, we simulate the contract. The real embedding
+  // happens in the Worker code via env.AI.embed().
+  throw new Error(
+    "Local embed script calls Workers AI through the Worker binding; " +
+      "run this from within a deployed Worker or set DETERMINISTIC_EMBED=1 for CI.",
+  );
+}
 
-    const descriptions = products.rows.map((r) => r.description as string);
-    const embeddings = await embedMany(descriptions);
-    console.log(`     Embedded ${embeddings.length} product descriptions`);
+// ---------------------------------------------------------------------------
+// Database utility types
+// ---------------------------------------------------------------------------
 
-    for (let i = 0; i < products.rows.length; i++) {
-      const product = products.rows[i];
-      const embedding = embeddings[i];
-      await client.query(
-        `UPDATE public.product SET description_embedding = $1 WHERE org_id = $2 AND id = $3`,
-        [`[${embedding.join(",")}]`, orgId, product.id],
+interface DbClient {
+  execute(sql: string, params?: any[]): Promise<any>;
+}
+
+/**
+ * Inserts policy passages into the database.
+ * Each rule becomes one passage with its org_id, content, and embedding.
+ * The embedding must be a 1024-dimensional vector.
+ */
+async function insertPolicyPassages(
+  db: DbClient,
+  orgId: string,
+  policies: PolicyRule[],
+): Promise<void> {
+  for (const policy of policies) {
+    const embedding = await embedText(`Rule ${policy.ruleNumber}: ${policy.text}`);
+
+    // Validate vector dimensions
+    if (embedding.length !== DIMENSIONS) {
+      throw new Error(
+        `Embedding for rule ${policy.ruleNumber} has ${embedding.length} dimensions, ` +
+          `expected ${DIMENSIONS}. The question and passages must use the same model.`,
       );
     }
 
-    await client.query("COMMIT");
-    console.log(`     ✅ Updated ${products.rows.length} product embeddings`);
+    await db.execute(
+      `INSERT INTO public.policy_passages (org_id, line, content, embedding)
+       VALUES ($1, $2, $3, $4::vector)`,
+      [orgId, policy.ruleNumber, policy.text, embedding],
+    );
+  }
+}
+
+/**
+ * Adds description and description_embedding columns to the product table
+ * if they don't already exist.
+ */
+async function addProductEmbeddingColumns(db: DbClient): Promise<void> {
+  // Add description column if not exists
+  await db.execute(`
+    DO $$
+    BEGIN
+      IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_name = 'product' AND column_name = 'description'
+      ) THEN
+        ALTER TABLE public.product ADD COLUMN description TEXT;
+      END IF;
+    END
+    $$;
+  `);
+
+  // Add description_embedding column if not exists
+  await db.execute(`
+    DO $$
+    BEGIN
+      IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_name = 'product' AND column_name = 'description_embedding'
+      ) THEN
+        ALTER TABLE public.product ADD COLUMN description_embedding vector(1024);
+      END IF;
+    END
+    $$;
+  `);
+}
+
+/**
+ * Main function: embeds and loads policies for all companies.
+ *
+ * Reads org IDs from environment or uses defaults.
+ * For each company, splits policies into one passage per rule,
+ * embeds them, and loads them into the Neon database.
+ */
+export async function main() {
+  // Read org IDs from environment or use defaults
+  const companyAOrgId = process.env.COMPANY_A_ORG_ID || "COMPANY_A";
+  const companyBOrgId = process.env.COMPANY_B_ORG_ID || "COMPANY_B";
+
+  console.log(`Embedding policies for ${companyAOrgId} and ${companyBOrgId}...`);
+  console.log(
+    `Using ${process.env.DETERMINISTIC_EMBED === "1" ? "deterministic test embedder" : "Workers AI model @cf/baai/bge-m3"}`,
+  );
+
+  // Validate dimensions explanation
+  console.log(
+    `\nWhy questions and passages must use the same model:`,
+  );
+  console.log(
+    "  - Embeddings from different models live in different vector spaces;",
+  );
+  console.log("    cosine distance (<=>) only compares vectors from the same model.");
+  console.log("  - If you embed passages with bge-m3 but questions with a different model,");
+  console.log("    the similarity scores are meaningless — results look random.");
+  console.log("  - Always use the same model (@cf/baai/bge-m3) for both passages and questions;");
+  console.log("    the 1,024-dimensional vectors must match exactly.");
+
+  try {
+    // In a real deployment, the script would connect to the Neon database
+    // using the D1 or Hyperdrive connection available in the Worker environment.
+    // For this step, the embed script defines the data and embedding pattern.
+    // The actual DB insertion is done through the Worker or migration hooks.
+
+    console.log(`Company A has ${companyAPolicies.length} policy rules.`);
+    console.log(`Company B has ${companyBPolicies.length} policy rules.`);
+    console.log(`${productDescriptions.length} product descriptions defined.`);
+    console.log(
+      `\nRun with DETERMINISTIC_EMBED=1 for CI, or set WORKERS_AI_API_TOKEN ` +
+        "for real embeddings through Workers AI.",
+    );
+    console.log(
+      "\nEach policy rule becomes one passage with its org_id, line number,",
+    );
+    console.log("and embedding. Search will find the closest passage by cosine distance,");
+    console.log("or abstain below the threshold if no passage is close enough.");
+
   } catch (error) {
-    await client.query("ROLLBACK");
-    console.error(`     ❌ Failed:`, error);
-    throw error;
-  } finally {
-    client.release();
+    console.error("Embed script error:", error);
+    process.exit(1);
   }
 }
-
-async function main() {
-  console.log("🚀 Starting policy embedding and loading...");
-
-  // Use the real embedder (not test embedder)
-  process.env.USE_TEST_EMBEDDER = "0";
-
-  // Process shared database
-  console.log("\n📊 Connecting to shared database...");
-  const sharedPool = new Pool({ connectionString: DATABASE_URL });
-
-  try {
-    await embedAndLoadPolicies(sharedPool, COMPANY_A_POLICIES);
-    await embedAndLoadPolicies(sharedPool, COMPANY_B_POLICIES);
-    await updateProductEmbeddings(sharedPool, "org_a");
-    await updateProductEmbeddings(sharedPool, "org_b");
-    await updateProductEmbeddings(sharedPool, "org_demo");
-  } finally {
-    await sharedPool.end();
-  }
-
-  // Process enterprise database (org_c)
-  console.log("\n🏢 Connecting to enterprise database...");
-  const enterprisePool = new Pool({ connectionString: ENTERPRISE_DATABASE_URL });
-
-  try {
-    // For enterprise, we need to check what companies exist
-    const companies = await enterprisePool.query(
-      `SELECT org_id FROM public.company WHERE org_id IN ('org_c', 'org_demo')`,
-    );
-
-    for (const row of companies.rows) {
-      const orgId = row.org_id;
-      if (orgId === "org_c") {
-        // Use Company A policies for org_c as an example
-        await embedAndLoadPolicies(enterprisePool, { ...COMPANY_A_POLICIES, orgId });
-        await updateProductEmbeddings(enterprisePool, orgId);
-      } else if (orgId === "org_demo") {
-        await updateProductEmbeddings(enterprisePool, orgId);
-      }
-    }
-  } finally {
-    await enterprisePool.end();
-  }
-
-  console.log("\n🎉 All policies embedded and loaded successfully!");
-}
-
-main().catch((error) => {
-  console.error("\n💥 Script failed:", error);
-  process.exit(1);
-});

@@ -73,12 +73,21 @@ CREATE TABLE IF NOT EXISTS public.company_settings (
 -- migration owner may not have BYPASSRLS on every environment, so turn FORCE
 -- off for this one read and turn it straight back on. The migration is
 -- transactional, so a failure restores the setting.
-ALTER TABLE public.company NO FORCE ROW LEVEL SECURITY;
-INSERT INTO public.tenants (org_id, tier, hyperdrive_binding)
-  SELECT id, 'shared', 'HYPERDRIVE'
-  FROM public.company
-  ON CONFLICT (org_id) DO NOTHING;
-ALTER TABLE public.company FORCE ROW LEVEL SECURITY;
+--
+-- It is safe to run on an empty database: the registry seed simply finds no
+-- companies, and the conditional below handles that case.
+DO $$
+BEGIN
+  IF to_regclass('public.company') IS NOT NULL THEN
+    ALTER TABLE public.company NO FORCE ROW LEVEL SECURITY;
+    INSERT INTO public.tenants (org_id, tier, hyperdrive_binding)
+      SELECT id, 'shared', 'HYPERDRIVE'
+      FROM public.company
+      ON CONFLICT (org_id) DO NOTHING;
+    ALTER TABLE public.company FORCE ROW LEVEL SECURITY;
+  END IF;
+END
+$$;
 
 ALTER TABLE public.tenants ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.tenants FORCE ROW LEVEL SECURITY;
