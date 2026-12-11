@@ -26,10 +26,13 @@ export class ForbiddenError extends Error {
 }
 
 /** Throws unless the caller is an admin of their company. */
-export function assertAdmin(ctx: UserContext): void {
+export function assertAdmin(
+  ctx: UserContext,
+  action = "manage company members",
+): void {
   if (ctx.role !== "admin") {
     throw new ForbiddenError(
-      "Only an admin of this company may list its members. Ask an admin to change your role.",
+      `Only an admin of this company may ${action}. Ask an admin to change your role.`,
     );
   }
 }

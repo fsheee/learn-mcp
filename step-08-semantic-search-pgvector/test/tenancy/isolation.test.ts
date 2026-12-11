@@ -8,6 +8,10 @@ import {
 import { inviteMemberSchema, removeMemberSchema } from "../../src/companyMembers";
 import { getCustomer, getOrder } from "../../src/tools/sales";
 import {
+  EMBEDDING_DIMENSIONS,
+  searchPolicyByVector,
+} from "../../src/tools/semanticSearch";
+import {
   pickMembership,
   tenantKey,
   tenantObjectName,
@@ -27,6 +31,13 @@ import { context, createFakeKv, createFakeTenantRunner } from "./fakes";
  * database enforces the tenant boundary the way row-level security does, and
  * `npm run test:tenant-isolation` proves the same rules against PostgreSQL.
  */
+
+// Both companies' passages use the same vector, so a search would find both if
+// row-level security ever let one company's rows through. Only the tenant
+// filter keeps them apart, which is exactly what these tests check.
+const unitVector = Array.from({ length: EMBEDDING_DIMENSIONS }, (_, index) =>
+  index === 0 ? 1 : 0,
+);
 
 const seed = {
   org_alpha: {
@@ -84,6 +95,16 @@ const seed = {
         sku: "W-1",
         category: "tools",
         price: 25,
+      },
+    ],
+    policyPassages: [
+      {
+        org_id: "org_alpha",
+        document: "Sales policy",
+        path: "stockroom://step-08/company-a/sales-policy",
+        line: 1,
+        content: "Maximum 10% discount for orders under $500.",
+        embedding: unitVector,
       },
     ],
   },
@@ -144,6 +165,16 @@ const seed = {
         price: 99,
       },
     ],
+    policyPassages: [
+      {
+        org_id: "org_beta",
+        document: "Sales policy",
+        path: "stockroom://step-08/company-b/sales-policy",
+        line: 1,
+        content: "Maximum 5% discount for all customers.",
+        embedding: unitVector,
+      },
+    ],
   },
 };
 
@@ -183,6 +214,45 @@ describe("cross-tenant reads", () => {
     );
     expect(rows).toHaveLength(1);
     expect(rows.every((row) => row.org_id === "org_alpha")).toBe(true);
+  });
+});
+
+describe("cross-tenant policy search", () => {
+  it("gives each company its own rule and never another company's passage", async () => {
+    const alphaResult = await runner(alpha, ({ query }) =>
+      searchPolicyByVector(query, alpha.orgId, unitVector, 0.5),
+    );
+    expect(alphaResult.abstained).toBe(false);
+    expect(alphaResult.passages).toHaveLength(1);
+    expect(alphaResult.passages[0]).toMatchObject({
+      path: "stockroom://step-08/company-a/sales-policy",
+      line: 1,
+    });
+    expect(alphaResult.passages[0]?.content).toContain("Maximum 10% discount");
+    expect(
+      alphaResult.passages.some((passage) =>
+        passage.content.includes("Maximum 5% discount"),
+      ),
+    ).toBe(false);
+
+    const betaResult = await runner(beta, ({ query }) =>
+      searchPolicyByVector(query, beta.orgId, unitVector, 0.5),
+    );
+    expect(betaResult.passages).toHaveLength(1);
+    expect(betaResult.passages[0]?.content).toContain("Maximum 5% discount");
+    expect(
+      betaResult.passages.some((passage) =>
+        passage.content.includes("Maximum 10% discount"),
+      ),
+    ).toBe(false);
+  });
+
+  it("refuses a search whose company argument disagrees with the transaction", async () => {
+    const result = await runner(alpha, ({ query }) =>
+      searchPolicyByVector(query, beta.orgId, unitVector, 0.5),
+    );
+    expect(result.abstained).toBe(true);
+    expect(result.passages).toEqual([]);
   });
 });
 

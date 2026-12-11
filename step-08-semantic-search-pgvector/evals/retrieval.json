@@ -1,0 +1,106 @@
+{
+  "questions": [
+    {
+      "id": "company-a-small-order-discount",
+      "company": "companyA",
+      "question": "What is the maximum discount for an order under $500?",
+      "expected": {
+        "path": "stockroom://step-08/company-a/sales-policy",
+        "line": 1
+      }
+    },
+    {
+      "id": "company-a-premium-discount",
+      "company": "companyA",
+      "question": "What discount limit applies to premium customers?",
+      "expected": {
+        "path": "stockroom://step-08/company-a/sales-policy",
+        "line": 2
+      }
+    },
+    {
+      "id": "company-a-clearance",
+      "company": "companyA",
+      "question": "Can customers get a discount on clearance products?",
+      "expected": {
+        "path": "stockroom://step-08/company-a/sales-policy",
+        "line": 3
+      }
+    },
+    {
+      "id": "company-a-manager-approval",
+      "company": "companyA",
+      "question": "Who must approve an order over $2,000?",
+      "expected": {
+        "path": "stockroom://step-08/company-a/sales-policy",
+        "line": 4
+      }
+    },
+    {
+      "id": "company-a-seasonal-promotion",
+      "company": "companyA",
+      "question": "Can seasonal promotions extend the normal discount limits?",
+      "expected": {
+        "path": "stockroom://step-08/company-a/sales-policy",
+        "line": 5
+      }
+    },
+    {
+      "id": "company-a-shipping",
+      "company": "companyA",
+      "question": "Which delivery carrier does the company use?",
+      "expected": null
+    },
+    {
+      "id": "company-b-maximum-discount",
+      "company": "companyB",
+      "question": "What is the highest discount available to a customer?",
+      "expected": {
+        "path": "stockroom://step-08/company-b/sales-policy",
+        "line": 1
+      }
+    },
+    {
+      "id": "company-b-seasonal-items",
+      "company": "companyB",
+      "question": "Are seasonal products eligible for a discount?",
+      "expected": {
+        "path": "stockroom://step-08/company-b/sales-policy",
+        "line": 2
+      }
+    },
+    {
+      "id": "company-b-discount-minimum",
+      "company": "companyB",
+      "question": "What minimum purchase qualifies for a discount?",
+      "expected": {
+        "path": "stockroom://step-08/company-b/sales-policy",
+        "line": 3
+      }
+    },
+    {
+      "id": "company-b-annual-customer",
+      "company": "companyB",
+      "question": "What discount is allowed for annual customers?",
+      "expected": {
+        "path": "stockroom://step-08/company-b/sales-policy",
+        "line": 4
+      }
+    },
+    {
+      "id": "company-b-written-approval",
+      "company": "companyB",
+      "question": "How do discounts need to be approved?",
+      "expected": {
+        "path": "stockroom://step-08/company-b/sales-policy",
+        "line": 5
+      }
+    },
+    {
+      "id": "company-b-store-hours",
+      "company": "companyB",
+      "question": "What time does the warehouse close on Fridays?",
+      "expected": null
+    }
+  ]
+}

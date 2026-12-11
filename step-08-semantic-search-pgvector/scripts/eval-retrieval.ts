@@ -4,7 +4,12 @@ import { readFileSync } from "node:fs";
 import { Pool } from "pg";
 import { z } from "zod";
 import { fileURLToPath } from "node:url";
-import { searchPolicyByVector, similarityThreshold } from "../src/tools/semanticSearch";
+import { salesPolicyDocuments } from "../src/policyData";
+import {
+  deterministicEmbedding,
+  searchPolicyByVector,
+  similarityThreshold,
+} from "../src/tools/semanticSearch";
 import { safeMigrationErrorMessage } from "./migrateLib";
 import { embedTexts } from "./workersAi";
 
@@ -52,7 +57,144 @@ function assertQuestionSet(questions: RetrievalQuestion[]): void {
   }
 }
 
+function cosineSimilarity(left: number[], right: number[]): number {
+  let dot = 0;
+  let leftSquared = 0;
+  let rightSquared = 0;
+  const length = Math.min(left.length, right.length);
+  for (let index = 0; index < length; index++) {
+    const leftValue = left[index] ?? 0;
+    const rightValue = right[index] ?? 0;
+    dot += leftValue * rightValue;
+    leftSquared += leftValue * leftValue;
+    rightSquared += rightValue * rightValue;
+  }
+  if (leftSquared === 0 || rightSquared === 0) return 0;
+  return dot / (Math.sqrt(leftSquared) * Math.sqrt(rightSquared));
+}
+
+/**
+ * The CI run: the same questions, the same top-three and threshold rules, but
+ * with the deterministic test embedder reading the policy rules from source.
+ * It needs no network, credentials or database, and it fails the build when a
+ * question stops finding its source or an off-topic question stops abstaining.
+ * The measured run against Neon with bge-m3 is `npm run eval:retrieval`.
+ */
+function runOfflineEvaluation(
+  questions: RetrievalQuestion[],
+  threshold: number,
+): boolean {
+  let sourceHits = 0;
+  let abstentions = 0;
+  const sourceCount = questions.filter(
+    (question) => question.expected !== null,
+  ).length;
+  const abstentionCount = questions.length - sourceCount;
+  const expectedSourceScores: number[] = [];
+  const abstentionQuestionScores: number[] = [];
+
+  for (const question of questions) {
+    const document = salesPolicyDocuments.find(
+      (entry) => entry.key === question.company,
+    );
+    if (!document) {
+      throw new Error(`No policy document for ${question.company}.`);
+    }
+
+    const questionVector = deterministicEmbedding(question.question);
+    const candidates = document.rules
+      .map((rule) => ({
+        path: document.path,
+        line: rule.line,
+        similarity: cosineSimilarity(
+          questionVector,
+          deterministicEmbedding(`Rule ${rule.line}: ${rule.text}`),
+        ),
+      }))
+      .sort((left, right) => right.similarity - left.similarity)
+      .slice(0, 3);
+
+    const expected = question.expected;
+    const expectedPassage =
+      expected === null
+        ? undefined
+        : candidates.find(
+            (candidate) =>
+              candidate.path === expected.path && candidate.line === expected.line,
+          );
+    const accepted = candidates.filter(
+      (candidate) => candidate.similarity >= threshold,
+    );
+    const passed =
+      expected === null
+        ? accepted.length === 0
+        : expectedPassage !== undefined &&
+          expectedPassage.similarity >= threshold;
+
+    if (expectedPassage) expectedSourceScores.push(expectedPassage.similarity);
+    if (expected === null && candidates[0]) {
+      abstentionQuestionScores.push(candidates[0].similarity);
+    }
+    if (expected === null && passed) abstentions++;
+    if (expected !== null && passed) sourceHits++;
+
+    const closestScore = candidates[0]?.similarity;
+    console.log(
+      `${passed ? "PASS" : "FAIL"} ${question.id} (test embedder` +
+        (closestScore === undefined
+          ? ", no candidate)"
+          : `, closest similarity ${closestScore.toFixed(3)})`),
+    );
+  }
+
+  console.log(
+    `Found expected source in top three: ${sourceHits}/${sourceCount} (${Math.round((sourceHits / sourceCount) * 100)}%).`,
+  );
+  console.log(
+    `Correct abstentions: ${abstentions}/${abstentionCount} (${Math.round((abstentions / abstentionCount) * 100)}%).`,
+  );
+  console.log(`Similarity threshold: ${threshold}`);
+  if (expectedSourceScores.length > 0) {
+    console.log(
+      `Lowest expected-source similarity: ${Math.min(...expectedSourceScores).toFixed(3)}`,
+    );
+  }
+  if (abstentionQuestionScores.length > 0) {
+    console.log(
+      `Highest off-topic similarity: ${Math.max(...abstentionQuestionScores).toFixed(3)}`,
+    );
+  }
+  return sourceHits === sourceCount && abstentions === abstentionCount;
+}
+
 async function main(): Promise<void> {
+  const retrievalSet = retrievalSetSchema.parse(
+    JSON.parse(
+      readFileSync(
+        fileURLToPath(new URL("../evals/retrieval.json", import.meta.url)),
+        "utf8",
+      ),
+    ),
+  );
+  assertQuestionSet(retrievalSet.questions);
+
+  const threshold = similarityThreshold(
+    process.env.RETRIEVAL_SIMILARITY_THRESHOLD,
+  );
+
+  if (process.env.USE_TEST_EMBEDDER === "true") {
+    // The test embedder is lexical, so its similarities sit lower than
+    // bge-m3's. CI calibrates a separate, documented threshold for it.
+    const testThreshold = similarityThreshold(
+      process.env.TEST_EMBEDDER_SIMILARITY_THRESHOLD ??
+        process.env.RETRIEVAL_SIMILARITY_THRESHOLD,
+    );
+    if (!runOfflineEvaluation(retrievalSet.questions, testThreshold)) {
+      process.exitCode = 1;
+    }
+    return;
+  }
+
   const databaseUrl = process.env.DATABASE_URL;
   const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
   const apiToken = process.env.WORKERS_AI_API_TOKEN;
@@ -78,19 +220,6 @@ async function main(): Promise<void> {
     );
   }
 
-  const retrievalSet = retrievalSetSchema.parse(
-    JSON.parse(
-      readFileSync(
-        fileURLToPath(new URL("../evals/retrieval.json", import.meta.url)),
-        "utf8",
-      ),
-    ),
-  );
-  assertQuestionSet(retrievalSet.questions);
-
-  const threshold = similarityThreshold(
-    process.env.RETRIEVAL_SIMILARITY_THRESHOLD,
-  );
   const pool = new Pool({ connectionString: databaseUrl });
   let sourceHits = 0;
   let abstentions = 0;

@@ -4,3 +4,13 @@ RESEND_API_KEY=
 DATABASE_URL=
 ENTERPRISE_DATABASE_URL=
 WORKERS_AI_API_TOKEN=
+# Account ID for the Workers AI REST API used by the local embedding scripts.
+CLOUDFLARE_ACCOUNT_ID=
+# Existing Better Auth organization IDs used for the two demo companies.
+COMPANY_A_ORG_ID=
+COMPANY_B_ORG_ID=
+# Shared by the Worker tools and the retrieval evaluation script.
+RETRIEVAL_SIMILARITY_THRESHOLD=0.35
+CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE=postgres://local:local@127.0.0.1:5432/stockroom_local
+
+CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE_ENTERPRISE=postgres://local:local@127.0.0.1:5432/stockroom_enterprise_local

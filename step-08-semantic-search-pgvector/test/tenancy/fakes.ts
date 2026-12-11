@@ -19,6 +19,7 @@ export interface FakeCompanyData {
   orderItems: Array<Record<string, unknown>>;
   customers: Array<Record<string, unknown>>;
   products: Array<Record<string, unknown>>;
+  policyPassages: Array<Record<string, unknown>>;
 }
 
 const emptyCompany = (): FakeCompanyData => ({
@@ -27,7 +28,40 @@ const emptyCompany = (): FakeCompanyData => ({
   orderItems: [],
   customers: [],
   products: [],
+  policyPassages: [],
 });
+
+/** Reads the `[0.1,0.2,…]` form the tools send for a pgvector parameter. */
+function parseVectorParameter(value: unknown): number[] | null {
+  if (typeof value !== "string" || !value.startsWith("[") || !value.endsWith("]")) {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed) &&
+      parsed.every((component) => typeof component === "number")
+      ? parsed
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function cosineDistance(left: number[], right: number[]): number {
+  let dot = 0;
+  let leftSquared = 0;
+  let rightSquared = 0;
+  const length = Math.min(left.length, right.length);
+  for (let index = 0; index < length; index++) {
+    const leftValue = left[index] ?? 0;
+    const rightValue = right[index] ?? 0;
+    dot += leftValue * rightValue;
+    leftSquared += leftValue * leftValue;
+    rightSquared += rightValue * rightValue;
+  }
+  if (leftSquared === 0 || rightSquared === 0) return 1;
+  return 1 - dot / (Math.sqrt(leftSquared) * Math.sqrt(rightSquared));
+}
 
 export function createFakeTenantRunner(
   seed: Record<string, Partial<FakeCompanyData>> = {},
@@ -94,6 +128,39 @@ export function createFakeTenantRunner(
             customer.org_id === params[0] &&
             String(customer.id) === String(params[1]),
         );
+      }
+
+      if (text.includes("FROM public.policy_passages")) {
+        const queryVector = parseVectorParameter(params[0]);
+        const requestedOrg = String(params[1] ?? "");
+        if (!queryVector) {
+          throw new Error(
+            "The fake policy search expected a serialized query vector.",
+          );
+        }
+        // RLS stand-in: a search sees rows only when it names the company the
+        // transaction was opened for, so a query cannot widen its own scope.
+        if (requestedOrg !== orgId) return [];
+        return company.policyPassages
+          .filter((passage) => passage.org_id === orgId)
+          .map((passage) => {
+            const embedding = passage.embedding;
+            if (
+              !Array.isArray(embedding) ||
+              !embedding.every((component) => typeof component === "number")
+            ) {
+              throw new Error("A fake policy passage is missing its embedding.");
+            }
+            return {
+              document: passage.document,
+              path: passage.path,
+              line: passage.line,
+              content: passage.content,
+              distance: String(cosineDistance(queryVector, embedding)),
+            };
+          })
+          .sort((left, right) => Number(left.distance) - Number(right.distance))
+          .slice(0, 3);
       }
 
       if (

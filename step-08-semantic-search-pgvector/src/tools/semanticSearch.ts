@@ -3,6 +3,29 @@ import type { QueryExecutor } from "../db/query";
 
 export const EMBEDDING_DIMENSIONS = 1024;
 export const DEFAULT_SIMILARITY_THRESHOLD = 0.35;
+const MAX_POLICY_DOCUMENT_LENGTH = 20_000;
+const MAX_POLICY_PASSAGES = 100;
+const MAX_POLICY_PASSAGE_LENGTH = 2_000;
+
+export interface PolicyDocumentInput {
+  title: string;
+  path: string;
+  content: string;
+}
+
+export interface PolicyPassageInput {
+  line: number;
+  content: string;
+}
+
+export class PolicyDocumentValidationError extends Error {
+  readonly code = "invalid_policy_document";
+
+  constructor(message: string) {
+    super(message);
+    this.name = "PolicyDocumentValidationError";
+  }
+}
 
 const policyPassageSchema = z.object({
   document: z.string(),
@@ -42,23 +65,205 @@ export const findProductsOutputSchema = z.object({
   message: z.string(),
 }).strict();
 
+export const addPolicyDocumentInputSchema = z.object({
+  title: z.string().trim().min(1).max(120),
+  path: z.string().trim().min(1).max(512)
+    .refine((value) => !/[\u0000-\u001f\u007f]/.test(value), "Path cannot contain control characters."),
+  content: z.string().trim().min(1).max(MAX_POLICY_DOCUMENT_LENGTH)
+    .describe("The document text. Put one policy rule on each non-empty line; up to 100 rules."),
+}).strict();
+
+export const addPolicyDocumentOutputSchema = z.object({
+  title: z.string(),
+  path: z.string(),
+  passageCount: z.number().int().positive().max(MAX_POLICY_PASSAGES),
+  replaced: z.boolean(),
+}).strict();
+
 export type SearchSalesPolicyInput = z.infer<typeof searchSalesPolicyInputSchema>;
 export type SearchSalesPolicyResult = z.infer<typeof searchSalesPolicyOutputSchema>;
 export type FindProductsInput = z.infer<typeof findProductsInputSchema>;
 export type FindProductsResult = z.infer<typeof findProductsOutputSchema>;
+export type AddPolicyDocumentInput = z.infer<typeof addPolicyDocumentInputSchema>;
+export type AddPolicyDocumentResult = z.infer<typeof addPolicyDocumentOutputSchema>;
 
 export async function embedWithWorkerBinding(
   ai: Ai,
   text: string,
 ): Promise<number[]> {
-  const vectors = parseEmbeddingVectors(
-    await ai.run("@cf/baai/bge-m3", { text: [text] }),
-  );
+  const vectors = await embedManyWithWorkerBinding(ai, [text]);
   const vector = vectors[0];
   if (!vector) {
     throw new Error("The embedding service returned no vector for the text.");
   }
   return vector;
+}
+
+export async function embedManyWithWorkerBinding(
+  ai: Ai,
+  texts: string[],
+): Promise<number[][]> {
+  const vectors: number[][] = [];
+  for (let offset = 0; offset < texts.length; offset += 32) {
+    const batch = texts.slice(offset, offset + 32);
+    const batchVectors = parseEmbeddingVectors(
+      await ai.run("@cf/baai/bge-m3", { text: batch }),
+    );
+    if (batchVectors.length !== batch.length) {
+      throw new Error("The embedding service returned an unexpected number of vectors.");
+    }
+    vectors.push(...batchVectors);
+  }
+  return vectors;
+}
+
+export interface EmbedderEnvironment {
+  AI: Ai;
+  USE_TEST_EMBEDDER?: string;
+}
+
+function finiteHash(value: string): number {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < value.length; index++) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
+
+/**
+ * A deterministic stand-in for bge-m3, selected by `USE_TEST_EMBEDDER=true`.
+ *
+ * It hashes whole words and their three-character pieces into 1,024
+ * dimensions, then normalises the result. Words that share a stem ("approve"
+ * and "approval") therefore share dimensions, as do texts that share words.
+ * That is enough to exercise the retrieval plumbing and to keep the question
+ * set in CI: no network, no credentials, and the same text always gives the
+ * same vector. It is a lexical stand-in, not a replacement for the real model.
+ */
+export function deterministicEmbedding(text: string): number[] {
+  const vector = new Array<number>(EMBEDDING_DIMENSIONS).fill(0);
+  const words = text.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+
+  for (const word of words) {
+    const features = [`w:${word}`];
+    const padded = `#${word}#`;
+    for (let index = 0; index + 3 <= padded.length; index++) {
+      features.push(`t:${padded.slice(index, index + 3)}`);
+    }
+    for (const feature of features) {
+      const hash = finiteHash(feature);
+      vector[hash % EMBEDDING_DIMENSIONS] +=
+        (hash & 0x80000000) === 0 ? 1 : -1;
+    }
+  }
+
+  let squared = 0;
+  for (const component of vector) squared += component * component;
+  const norm = Math.sqrt(squared);
+  if (norm === 0) {
+    vector[0] = 1;
+    return vector;
+  }
+  return vector.map((component) => component / norm);
+}
+
+function usesTestEmbedder(env: { USE_TEST_EMBEDDER?: string }): boolean {
+  return env.USE_TEST_EMBEDDER === "true";
+}
+
+/** Embeds one text with the real model, or with the offline test embedder. */
+export async function embedText(
+  env: EmbedderEnvironment,
+  text: string,
+): Promise<number[]> {
+  return usesTestEmbedder(env)
+    ? deterministicEmbedding(text)
+    : embedWithWorkerBinding(env.AI, text);
+}
+
+/** Embeds many texts with the real model, or with the offline test embedder. */
+export async function embedTexts(
+  env: EmbedderEnvironment,
+  texts: string[],
+): Promise<number[][]> {
+  return usesTestEmbedder(env)
+    ? texts.map(deterministicEmbedding)
+    : embedManyWithWorkerBinding(env.AI, texts);
+}
+
+export function splitPolicyDocument(content: string): PolicyPassageInput[] {
+  const passages = content
+    .split(/\r?\n/)
+    .map((line, index) => ({ line: index + 1, content: line.trim() }))
+    .filter((passage) => passage.content.length > 0);
+
+  if (passages.length === 0) {
+    throw new PolicyDocumentValidationError("Add at least one non-empty policy rule.");
+  }
+  if (passages.length > MAX_POLICY_PASSAGES) {
+    throw new PolicyDocumentValidationError(
+      `A policy document may contain at most ${MAX_POLICY_PASSAGES} non-empty rules.`,
+    );
+  }
+  if (passages.some((passage) => passage.content.length > MAX_POLICY_PASSAGE_LENGTH)) {
+    throw new PolicyDocumentValidationError(
+      `Each policy rule must be ${MAX_POLICY_PASSAGE_LENGTH} characters or fewer.`,
+    );
+  }
+  return passages;
+}
+
+export async function replacePolicyDocument(
+  sql: QueryExecutor,
+  orgId: string,
+  input: Pick<PolicyDocumentInput, "title" | "path">,
+  passages: PolicyPassageInput[],
+  vectors: number[][],
+): Promise<AddPolicyDocumentResult> {
+  if (!orgId) {
+    throw new Error("Missing verified company context.");
+  }
+  if (passages.length === 0 || vectors.length !== passages.length) {
+    throw new Error("The document passages and embeddings do not match.");
+  }
+
+  const serializedVectors = vectors.map(serializeVector);
+  await sql(
+    `DELETE FROM public.policy_documents
+     WHERE org_id = $1 AND path = $2`,
+    [orgId, input.path],
+  );
+  const inserted = await sql(
+    `INSERT INTO public.policy_documents (org_id, title, path)
+     VALUES ($1, $2, $3)
+     RETURNING id::text AS id`,
+    [orgId, input.title, input.path],
+  );
+  const documentId = inserted[0]?.id;
+  if (typeof documentId !== "string") {
+    throw new Error("The database did not return the policy document ID.");
+  }
+
+  for (const [index, passage] of passages.entries()) {
+    const vector = serializedVectors[index];
+    if (!vector) {
+      throw new Error("The document is missing an embedding.");
+    }
+    await sql(
+      `INSERT INTO public.policy_passages
+         (doc_id, org_id, line, content, embedding)
+       VALUES ($1::uuid, $2, $3, $4, $5::vector)`,
+      [documentId, orgId, passage.line, passage.content, vector],
+    );
+  }
+
+  return addPolicyDocumentOutputSchema.parse({
+    title: input.title,
+    path: input.path,
+    passageCount: passages.length,
+    replaced: true,
+  });
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

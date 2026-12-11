@@ -28,13 +28,19 @@ import {
   compareDesigns,
 } from "./tools/businessQuestions";
 import {
-  embedWithWorkerBinding,
+  addPolicyDocumentInputSchema,
+  addPolicyDocumentOutputSchema,
+  embedText,
+  embedTexts,
   findProductsByVector,
   findProductsInputSchema,
   findProductsOutputSchema,
+  PolicyDocumentValidationError,
+  replacePolicyDocument,
   searchPolicyByVector,
   searchSalesPolicyInputSchema,
   searchSalesPolicyOutputSchema,
+  splitPolicyDocument,
   similarityThreshold,
 } from "./tools/semanticSearch";
 import {
@@ -108,7 +114,8 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
   function invalidInput(error: unknown): CallToolResult | null {
     if (
       error instanceof CompanySettingsValidationError ||
-      error instanceof MemberValidationError
+      error instanceof MemberValidationError ||
+      error instanceof PolicyDocumentValidationError
     ) {
       return {
         content: [{ type: "text", text: error.message }],
@@ -940,7 +947,7 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
     },
     async (input): Promise<CallToolResult> => {
       try {
-        const embedding = await embedWithWorkerBinding(env.AI, input.question);
+        const embedding = await embedText(env, input.question);
         const threshold = similarityThreshold(
           env.RETRIEVAL_SIMILARITY_THRESHOLD,
         );
@@ -986,7 +993,7 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
     },
     async (input): Promise<CallToolResult> => {
       try {
-        const embedding = await embedWithWorkerBinding(env.AI, input.query);
+        const embedding = await embedText(env, input.query);
         const threshold = similarityThreshold(
           env.RETRIEVAL_SIMILARITY_THRESHOLD,
         );
@@ -1016,6 +1023,58 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
           ],
           isError: true,
         };
+      }
+    },
+  );
+
+  // --- Tool 21: add_policy_document — admin-only replacement ---
+  server.registerTool(
+    "add_policy_document",
+    {
+      description:
+        "Add or replace a policy document for your company. Admins only. Put one policy rule on each non-empty line. Each returned citation uses that rule's original line number.",
+      inputSchema: addPolicyDocumentInputSchema,
+      outputSchema: addPolicyDocumentOutputSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (input): Promise<CallToolResult> => {
+      try {
+        assertAdmin(ctx, "add policy documents");
+        const passages = splitPolicyDocument(input.content);
+        const vectors = await embedTexts(
+          env,
+          passages.map((passage) => `Rule ${passage.line}: ${passage.content}`),
+        );
+        const result = await forTenant(ctx, ({ query }) =>
+          replacePolicyDocument(
+            query,
+            ctx.orgId,
+            input,
+            passages,
+            vectors,
+          ),
+        );
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Stored ${result.passageCount} policy rules in "${result.title}" at ${result.path}.`,
+            },
+          ],
+          structuredContent: result,
+        };
+      } catch (error) {
+        return companyToolFailure(
+          "add_policy_document",
+          "add_policy_document_failed",
+          "The policy document could not be stored. Please try again.",
+          error,
+        );
       }
     },
   );

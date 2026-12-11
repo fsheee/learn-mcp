@@ -1,0 +1,57 @@
+name: Step 08 retrieval
+
+# Runs only for step 08, so the other steps' folders are untouched. The
+# retrieval question set runs with the deterministic test embedder, which needs
+# no Cloudflare login, Workers AI token or Neon database.
+
+on:
+  push:
+    paths:
+      - "step-08-semantic-search-pgvector/**"
+      - ".github/workflows/step-08-retrieval.yml"
+  pull_request:
+    paths:
+      - "step-08-semantic-search-pgvector/**"
+      - ".github/workflows/step-08-retrieval.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: step-08-retrieval-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-eval:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: step-08-semantic-search-pgvector
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: step-08-semantic-search-pgvector/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check the Worker
+        run: npm run typecheck
+
+      - name: Run the unit and tenant-isolation tests
+        run: npm test
+
+      - name: Run the retrieval question set with the test embedder
+        run: npm run eval:retrieval
+        env:
+          USE_TEST_EMBEDDER: "true"
+          # Calibrated for the lexical test embedder, not for bge-m3. The
+          # measured run against Neon uses RETRIEVAL_SIMILARITY_THRESHOLD.
+          TEST_EMBEDDER_SIMILARITY_THRESHOLD: "0.3"
