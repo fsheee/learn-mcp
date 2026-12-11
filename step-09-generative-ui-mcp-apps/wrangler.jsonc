@@ -1,0 +1,49 @@
+{
+	"name": "learn-mcp-step-09",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-12-10",
+	"kv_namespaces": [
+		{
+			"binding": "SETTINGS_KV",
+			"id": "REPLACE_WITH_STEP09_KV_ID"
+		}
+	],
+	"hyperdrive": [
+		{
+			"binding": "HYPERDRIVE",
+			// Shared Hyperdrive config for step 09 shared-tier companies.
+			"id": "REPLACE_WITH_STEP09_HYPERDRIVE_ID"
+		},
+		{
+			"binding": "HYPERDRIVE_ENTERPRISE",
+			// Enterprise Hyperdrive config for step 09 dedicated databases.
+			"id": "REPLACE_WITH_STEP09_HYPERDRIVE_ENTERPRISE_ID"
+		}
+	],
+	"d1_databases": [
+		{
+			"binding": "AUTH_D1",
+			"database_name": "learn-mcp-step-09-auth",
+			"database_id": "REPLACE_WITH_STEP09_D1_ID",
+			// D1's auth migrations live in their own folder; migrations/ holds the
+			// Neon Postgres files, which are not SQLite.
+			"migrations_dir": "migrations/d1"
+		}
+	],
+	"vars": {
+		"BETTER_AUTH_URL": "https://learn-mcp-step-09.fsheekhi.workers.dev",
+		"RETRIEVAL_SIMILARITY_THRESHOLD": "0.75"
+	},
+	"ai": {
+		"binding": "AI"
+	},
+	"alias": {
+		"zod/v4": "zod"
+	},
+	"secrets": {
+		"required": [
+			"BETTER_AUTH_SECRET",
+			"RESEND_API_KEY"
+		]
+	}
+}
