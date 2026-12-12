@@ -1,0 +1,88 @@
+{
+	"name": "learn-mcp-step-11",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-12-11",
+	"kv_namespaces": [
+		{
+			"binding": "SETTINGS_KV",
+			"id": "a9cb670d219d472f9712d913c5578f9a"
+		}
+	],
+	// One Durable Object per signed-in user holds the draft order and the
+	// rate-limit counter. The class is exported from src/index.ts, which is the
+	// Worker's entry point. `new_sqlite_classes` is Wrangler's migration for a
+	// new SQLite-backed class: without it a deploy that adds a class fails.
+	"durable_objects": {
+		"bindings": [
+			{
+				"name": "USER_STATE",
+				"class_name": "UserState"
+			}
+		]
+	},
+	"migrations": [
+		{
+			"tag": "v1",
+			"new_sqlite_classes": [
+				"UserState"
+			]
+		}
+	],
+	"hyperdrive": [
+		{
+			"binding": "HYPERDRIVE",
+			// Shared Hyperdrive config for step 11 shared-tier companies.
+			"id": "46e463ce57cf45289acd41181d369051"
+		},
+		{
+			"binding": "HYPERDRIVE_ENTERPRISE",
+			// Enterprise Hyperdrive config for step 11 dedicated databases.
+			"id": "32b1c7f7cf2649d8bba83e21fd4802ff"
+		}
+	],
+	"d1_databases": [
+		{
+			"binding": "AUTH_D1",
+			"database_name": "learn-mcp-step-11-auth",
+			"database_id": "8f955fd7-cfd7-47c1-a4d1-b8259f1fe8e4",
+			// D1's auth migrations live in their own folder; migrations/ holds the
+			// Neon Postgres files, which are not SQLite.
+			"migrations_dir": "migrations/d1"
+		},
+		{
+			"binding": "learn_mcp_step_11_auth",
+			"database_name": "learn-mcp-step-11-auth",
+			"database_id": "8f955fd7-cfd7-47c1-a4d1-b8259f1fe8e4",
+			"remote": true
+		}
+	],
+	"vars": {
+		"BETTER_AUTH_URL": "https://learn-mcp-step-11.fsheekhi.workers.dev",
+		"RETRIEVAL_SIMILARITY_THRESHOLD": "0.75"
+	},
+	"ai": {
+		"binding": "AI"
+	},
+	// Skill markdown is imported as text, the same way widget HTML is. The rule
+	// is marked fallthrough so wrangler's built-in rules still apply, and the
+	// `**/*.html` rule keeps handling the built widgets. A Worker has no
+	// filesystem, so the skill files must be bundled at deploy time.
+	"rules": [
+		{
+			"type": "Text",
+			"globs": [
+				"**/*.md"
+			],
+			"fallthrough": true
+		}
+	],
+	"alias": {
+		"zod/v4": "zod"
+	},
+	"secrets": {
+		"required": [
+			"BETTER_AUTH_SECRET",
+			"RESEND_API_KEY"
+		]
+	}
+}

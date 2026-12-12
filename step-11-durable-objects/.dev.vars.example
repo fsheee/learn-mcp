@@ -1,0 +1,13 @@
+BETTER_AUTH_SECRET=replace-with-a-random-32-plus-character-secret
+BETTER_AUTH_URL=http://localhost:8787
+RESEND_API_KEY=
+DATABASE_URL=
+ENTERPRISE_DATABASE_URL=
+WORKERS_AI_API_TOKEN=
+# Account ID for the Workers AI REST API used by the local embedding scripts.
+CLOUDFLARE_ACCOUNT_ID=
+# Existing Better Auth organization IDs used for the two demo companies.
+COMPANY_A_ORG_ID=
+COMPANY_B_ORG_ID=
+# Shared by the Worker tools and the retrieval evaluation script.
+RETRIEVAL_SIMILARITY_THRESHOLD=0.35
