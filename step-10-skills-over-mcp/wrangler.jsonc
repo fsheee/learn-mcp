@@ -5,29 +5,35 @@
 	"kv_namespaces": [
 		{
 			"binding": "SETTINGS_KV",
-			"id": "REPLACE_WITH_STEP10_KV_ID"
+			"id": "a9cb670d219d472f9712d913c5578f9a"
 		}
 	],
 	"hyperdrive": [
 		{
 			"binding": "HYPERDRIVE",
 			// Shared Hyperdrive config for step 10 shared-tier companies.
-			"id": "REPLACE_WITH_STEP10_HYPERDRIVE_ID"
+			"id": "46e463ce57cf45289acd41181d369051"
 		},
 		{
 			"binding": "HYPERDRIVE_ENTERPRISE",
 			// Enterprise Hyperdrive config for step 10 dedicated databases.
-			"id": "REPLACE_WITH_STEP10_HYPERDRIVE_ENTERPRISE_ID"
+			"id": "32b1c7f7cf2649d8bba83e21fd4802ff"
 		}
 	],
 	"d1_databases": [
 		{
 			"binding": "AUTH_D1",
 			"database_name": "learn-mcp-step-10-auth",
-			"database_id": "REPLACE_WITH_STEP10_D1_ID",
+			"database_id": "9d61027f-50e5-4705-ace1-bedf52b46c67",
 			// D1's auth migrations live in their own folder; migrations/ holds the
 			// Neon Postgres files, which are not SQLite.
 			"migrations_dir": "migrations/d1"
+		},
+		{
+			"binding": "learn_mcp_step_10_auth",
+			"database_name": "learn-mcp-step-10-auth",
+			"database_id": "9d61027f-50e5-4705-ace1-bedf52b46c67",
+			"remote": true
 		}
 	],
 	"vars": {
@@ -44,7 +50,9 @@
 	"rules": [
 		{
 			"type": "Text",
-			"globs": ["**/*.md"],
+			"globs": [
+				"**/*.md"
+			],
 			"fallthrough": true
 		}
 	],
@@ -52,6 +60,10 @@
 		"zod/v4": "zod"
 	},
 	"secrets": {
+		// BETTER_AUTH_URL is a var, not a secret. A secret of the same name
+		// shadows the var, and a value carrying a path (such as /mcp) moves
+		// every OAuth endpoint under the MCP route, where it answers 404. Keep
+		// it in `vars` above and run `wrangler secret delete BETTER_AUTH_URL`.
 		"required": [
 			"BETTER_AUTH_SECRET",
 			"RESEND_API_KEY"

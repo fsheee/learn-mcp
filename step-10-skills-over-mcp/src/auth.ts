@@ -8,6 +8,7 @@ import type { ClientMetadataResourceFetch } from "@better-auth/oauth-provider";
 import { createDb } from "./db";
 import * as schema from "./db/schema";
 import { createPersonalCompanyForUser } from "./companies";
+import { baseUrlOrigin } from "./http";
 import { Resend } from "resend";
 
 /**
@@ -47,10 +48,24 @@ export const fetchClientMetadataResource: ClientMetadataResourceFetch = async (
  */
 export function createAuth(env: Env) {
   const db = createDb(env.AUTH_D1);
-  const baseURL = new URL(env.BETTER_AUTH_URL);
+
+  // Only the origin is safe here. Better Auth roots every route at `baseURL`
+  // and appends its own `/api/auth` base path only when the value has no path,
+  // so `https://host/mcp` would move authorize, token, register and the
+  // discovery documents under `/mcp`, where this Worker hands requests to the
+  // MCP handler and they answer 404. A `BETTER_AUTH_URL` secret shadows the
+  // var in wrangler.jsonc and is easy to set with the MCP path by mistake, so
+  // normalise rather than trust the deployment, and say so in the logs.
+  const baseURL = baseUrlOrigin(env.BETTER_AUTH_URL);
+  if (new URL(env.BETTER_AUTH_URL).pathname !== "/") {
+    console.warn(
+      `BETTER_AUTH_URL must be the Worker origin; ignoring the path in ${env.BETTER_AUTH_URL} and using ${baseURL}.`,
+    );
+  }
+
   const resource = new URL("/mcp", baseURL).toString();
   return betterAuth({
-    baseURL: env.BETTER_AUTH_URL,
+    baseURL,
     secret: env.BETTER_AUTH_SECRET,
 
     database: drizzleAdapter(db, {

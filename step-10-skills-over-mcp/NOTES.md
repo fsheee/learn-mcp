@@ -1,4 +1,4 @@
-LIVE MCP URL:https://learn-mcp-step-09.fsheekhi.workers.dev/mcp
+LIVE MCP URL:https://learn-mcp-step-10.fsheekhi.workers.dev/mcp
 
 ## What I built
 

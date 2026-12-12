@@ -31,6 +31,27 @@ const mcpHandler = createMcpHandler(
 export type RequestHandler = (request: Request) => Promise<Response>;
 
 /**
+ * Better Auth's base path. Every auth route (sign-in, sign-up, authorize,
+ * token, register, consent, jwks, its own discovery documents) is served under
+ * it, and nothing else may be: routes under `/mcp` belong to the MCP handler,
+ * which answers 404 for anything that is not an MCP request.
+ */
+const AUTH_BASE_PATH = "/api/auth";
+
+/** The MCP endpoint. */
+const MCP_PATH = "/mcp";
+
+/**
+ * Discovery documents are public and are read by browser-based clients too, so
+ * they carry CORS headers. Better Auth does not add them itself.
+ */
+const CORS_HEADERS: Record<string, string> = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-methods": "GET, HEAD, OPTIONS",
+  "access-control-allow-headers": "content-type, authorization",
+};
+
+/**
  * Handles one HTTP request for the Worker.
  *
  * `src/index.ts` loads this module on the first request instead of at startup:
@@ -43,27 +64,29 @@ export async function handleRequest(request: Request): Promise<Response> {
   const url = new URL(request.url);
   const auth = createAuth(workerEnv);
 
+  // Discovery documents published while BETTER_AUTH_URL carried a `/mcp` path
+  // named the OAuth endpoints under /mcp. Clients cache discovery for up to a
+  // day, so send those stale URLs to the real ones rather than answering 404.
+  // A 308 keeps the method and body, which a token POST needs.
+  if (url.pathname.startsWith(`${MCP_PATH}/oauth2/`)) {
+    const target = new URL(
+      AUTH_BASE_PATH + url.pathname.slice(MCP_PATH.length) + url.search,
+      url.origin,
+    );
+    return Response.redirect(target.toString(), 308);
+  }
+
   // Better Auth serves sign-up, sign-in, OAuth and the discovery documents
-  // at the well-known paths. One handler covers all of them.
-  if (url.pathname.startsWith("/api/auth/") || url.pathname.startsWith("/.well-known/")) {
-    // Authorization-server metadata: Better Auth serves it under its base
-    // path (/api/auth/.well-known/...), while clients look at the host root.
-    if (url.pathname === "/.well-known/oauth-authorization-server") {
-      const targetUrl = new URL("/api/auth" + url.pathname + url.search, request.url);
-      return auth.handler(new Request(targetUrl, request));
-    }
-    // The 401 from /mcp advertises this RFC 9728 path-suffixed resource
-    // metadata URL. Better Auth serves the same document only at the root
-    // /.well-known/oauth-protected-resource, so rewrite to that path rather
-    // than sending the client to a 404.
-    if (url.pathname === "/.well-known/oauth-protected-resource/mcp") {
-      const targetUrl = new URL(
-        "/.well-known/oauth-protected-resource" + url.search,
-        request.url,
-      );
-      return auth.handler(new Request(targetUrl, request));
-    }
+  // under its base path. One handler covers all of them.
+  if (url.pathname.startsWith(`${AUTH_BASE_PATH}/`)) {
     return auth.handler(request);
+  }
+
+  // Clients look for the discovery documents at the host root, and for the
+  // resource document at an RFC 9728 path-suffixed URL. They are public, so
+  // they also answer the CORS preflight.
+  if (url.pathname.startsWith("/.well-known/")) {
+    return handleDiscovery(request, url, auth);
   }
 
   if (url.pathname === "/sign-in") {
@@ -99,6 +122,49 @@ export async function handleRequest(request: Request): Promise<Response> {
   }
 
   return new Response("Not found", { status: 404 });
+}
+
+/**
+ * Serves the OAuth discovery documents where clients look for them.
+ *
+ * Better Auth publishes them under its own base path
+ * (`/api/auth/.well-known/...`), while RFC 8414 clients ask the host root.
+ * Only the root spellings need rewriting: the path-inserted spellings
+ * (`/.well-known/oauth-authorization-server/api/auth` and
+ * `/.well-known/oauth-protected-resource/mcp`) already reach Better Auth and
+ * are accepted there.
+ */
+async function handleDiscovery(
+  request: Request,
+  url: URL,
+  auth: Auth,
+): Promise<Response> {
+  if (request.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: CORS_HEADERS });
+  }
+
+  let target: string | null = null;
+  if (
+    url.pathname === "/.well-known/oauth-authorization-server" ||
+    url.pathname === "/.well-known/openid-configuration"
+  ) {
+    target = `${AUTH_BASE_PATH}${url.pathname}${url.search}`;
+  } else if (url.pathname.startsWith("/.well-known/oauth-protected-resource/")) {
+    // The 401 from /mcp advertises this path-suffixed URL (RFC 9728); Better
+    // Auth serves the same document at the root path.
+    target = `/.well-known/oauth-protected-resource${url.search}`;
+  }
+
+  const forwarded = target ? new Request(new URL(target, request.url), request) : request;
+  const response = await auth.handler(forwarded);
+
+  const headers = new Headers(response.headers);
+  for (const [name, value] of Object.entries(CORS_HEADERS)) headers.set(name, value);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
 }
 
 /**
