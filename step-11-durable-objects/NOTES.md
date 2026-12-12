@@ -33,6 +33,9 @@ npm run dev          # local development with Durable Objects
 npm run typecheck    # wrangler types && tsc
 npm test             # 119 tests including tenancy isolation, rate limit, alarm
 npm run deploy       # deploy to Cloudflare as learn-mcp-step-11
+# List durable object names
+npx cf durable-objects namespaces list
+
 ```
 
 ## Reflection
