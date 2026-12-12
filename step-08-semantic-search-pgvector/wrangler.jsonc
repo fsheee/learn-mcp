@@ -5,29 +5,36 @@
 	"kv_namespaces": [
 		{
 			"binding": "SETTINGS_KV",
-			"id": "REPLACE_WITH_STEP08_KV_ID"
+			"id": "a9cb670d219d472f9712d913c5578f9a",
+			"remote": true
 		}
 	],
 	"hyperdrive": [
 		{
 			"binding": "HYPERDRIVE",
 			// Shared Hyperdrive config for step 08 shared-tier companies.
-			"id": "REPLACE_WITH_STEP08_HYPERDRIVE_ID"
+			"id": "46e463ce57cf45289acd41181d369051"
 		},
 		{
 			"binding": "HYPERDRIVE_ENTERPRISE",
 			// Enterprise Hyperdrive config for step 08 dedicated databases.
-			"id": "REPLACE_WITH_STEP08_HYPERDRIVE_ENTERPRISE_ID"
+			"id": "32b1c7f7cf2649d8bba83e21fd4802ff"
 		}
 	],
 	"d1_databases": [
 		{
 			"binding": "AUTH_D1",
 			"database_name": "learn-mcp-step-08-auth",
-			"database_id": "REPLACE_WITH_STEP08_D1_ID",
+			"database_id": "dc21e1e2-e169-4431-92e0-da7bdaeb36c7",
 			// D1's auth migrations live in their own folder; migrations/ holds the
 			// Neon Postgres files, which are not SQLite.
 			"migrations_dir": "migrations/d1"
+		},
+		{
+			"binding": "learn_mcp_step_08_auth",
+			"database_name": "learn-mcp-step-08-auth",
+			"database_id": "dc21e1e2-e169-4431-92e0-da7bdaeb36c7",
+			"remote": true
 		}
 	],
 	"vars": {
