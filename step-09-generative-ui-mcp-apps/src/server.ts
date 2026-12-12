@@ -2,6 +2,14 @@ import { McpServer, ResourceTemplate } from "@modelcontextprotocol/server";
 import type { CallToolResult } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import {
+  registerAppResource,
+  registerAppTool,
+  RESOURCE_MIME_TYPE,
+} from "@modelcontextprotocol/ext-apps/server";
+import ordersTableHtml from "../dist/widgets/orders-table.html";
+import salesChartHtml from "../dist/widgets/sales-chart.html";
+import orderFormHtml from "../dist/widgets/order-form.html";
+import {
   listCompanyMembers,
   ForbiddenError,
   assertAdmin,
@@ -27,6 +35,7 @@ import {
   getSalesSummarySchema,
   compareDesigns,
 } from "./tools/businessQuestions";
+import { buildSalesChart } from "./tools/chart";
 import {
   embedWithWorkerBinding,
   findProductsByVector,
@@ -57,7 +66,11 @@ import { COMPANY_SETTINGS_RESOURCE_URI, SCHEMA_RESOURCE_URI } from "./resources"
 import type { QueryExecutor } from "./db/query";
 import type { UserContext } from "./tenant";
 
-const SERVER_NAME = "learn-mcp-step-08";
+const SERVER_NAME = "learn-mcp-step-09";
+
+const ORDERS_TABLE_URI = "ui://widgets/orders-table.html";
+const SALES_CHART_URI = "ui://widgets/sales-chart.html";
+const ORDER_FORM_URI = "ui://widgets/order-form.html";
 
 /** Turns a company/user context into the AuthInfo `extra` the factory reads. */
 export function contextFromAuthInfo(
@@ -86,7 +99,7 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
     { name: SERVER_NAME, version: "0.1.0" },
     {
       instructions:
-        "This is a Stockroom sales server. Business data lives in Neon Postgres. Use describe_schema to see tables, list_tables for table names, sales tools to query customers, products and orders, search_sales_policy to find cited policy passages, and find_products to search product descriptions by meaning. Every tool acts for one company, taken from the caller's verified token; no tool accepts a company or user ID. Use get_my_identity to see the company and isolation tier, list_my_companies to see the others you belong to, and the company tools for settings and membership. To work in another company, the user chooses it in a browser and reconnects; you cannot change it.",
+        "This is a Stockroom sales server. Business data lives in Neon Postgres. Use describe_schema to see tables, list_tables for table names, sales tools to query customers, products and orders, search_sales_policy to find cited policy passages, and find_products to search product descriptions by meaning. Every tool acts for one company, taken from the caller's verified token; no tool accepts a company or user ID. Some tools also open an interactive widget: list_orders opens an orders table, get_sales_summary opens a sales chart, show_order_form opens an order form, and create_order confirms an order in that form. Every widget has a text answer behind it, so clients without MCP Apps still work. Use get_my_identity to see the company and isolation tier, list_my_companies to see the others you belong to, and the company tools for settings and membership. To work in another company, the user chooses it in a browser and reconnects; you cannot change it.",
     },
   );
 
@@ -433,14 +446,16 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
     },
   );
 
-  // --- Tool 8: list_orders — tenant-scoped order list ---
-  server.registerTool(
+  // --- Tool 8: list_orders — tenant-scoped order list, opens the table widget ---
+  registerAppTool(
+    server,
     "list_orders",
     {
       description:
-        "List your company's orders with optional status, customer, product and date filters. Continue through results with the returned cursor.",
+        "List your company's orders with optional status, customer, product and date filters. Use this when the user asks to see, browse or filter orders. Opens an interactive orders table; to continue, pass the returned nextCursor as the cursor argument. Also returns a text summary for clients that do not render widgets.",
       inputSchema: listOrdersSchema,
       annotations: { readOnlyHint: true },
+      _meta: { ui: { resourceUri: ORDERS_TABLE_URI } },
     },
     async (input): Promise<CallToolResult> => {
       try {
@@ -457,7 +472,7 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
                 )
                 .join("\n");
         const pageStatus = result.nextCursor
-          ? "More orders are available; pass nextCursor to continue."
+          ? "More orders are available; pass nextCursor as cursor to continue."
           : "No more orders are available.";
         return {
           content: [{ type: "text", text: `${text}\n\nTotal matching: ${result.total}\n${pageStatus}` }],
@@ -465,6 +480,7 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
             orders: result.orders,
             total: result.total,
             nextCursor: result.nextCursor,
+            cacheScope: "private",
           },
         };
       } catch (error) {
@@ -595,14 +611,16 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
     },
   );
 
-  // --- Tool 11: get_sales_summary — bounded sales totals ---
-  server.registerTool(
+  // --- Tool 11: get_sales_summary — bounded sales totals, opens the chart widget ---
+  registerAppTool(
+    server,
     "get_sales_summary",
     {
       description:
-        "Summarize your company's sales totals by month, product or customer. Optional date filters apply to the order date; results are limited to keep them concise.",
+        "Summarize your company's sales totals by month, product or customer. Use this when the user asks how sales, revenue or units moved over time or which products or customers lead. Opens an interactive bar chart and also returns a text summary for clients without widgets. Optional date filters apply to the order date; results are limited to keep them concise.",
       inputSchema: getSalesSummarySchema,
       annotations: { readOnlyHint: true },
+      _meta: { ui: { resourceUri: SALES_CHART_URI } },
     },
     async (input): Promise<CallToolResult> => {
       try {
@@ -622,7 +640,11 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
               text: `${result.description}\nGroup by: ${result.groupBy}\n\n${text}`,
             },
           ],
-          structuredContent: result,
+          structuredContent: {
+            ...result,
+            chart: buildSalesChart(result.columns, result.rows, result.groupBy),
+            cacheScope: "private",
+          },
         };
       } catch (error) {
         logSafeFailure("get_sales_summary", error);
@@ -635,12 +657,38 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
     },
   );
 
-  // --- Tool 12: create_order — transactional order creation ---
-  server.registerTool(
+  // --- Tool 12: show_order_form — opens the order form without creating anything ---
+  registerAppTool(
+    server,
+    "show_order_form",
+    {
+      description:
+        "Open an empty order-entry form so the user can type a customer ID and product IDs and submit it. Use this when the user asks to create, enter or place an order and has not given the customer and products yet. Does not create anything by itself; the form calls create_order.",
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true },
+      _meta: { ui: { resourceUri: ORDER_FORM_URI } },
+    },
+    async (): Promise<CallToolResult> => {
+      return {
+        content: [
+          {
+            type: "text",
+            text:
+              "Order form opened. Enter the customer ID and one or more product IDs with quantities, then submit. Find IDs with list_customers and list_products.",
+          },
+        ],
+        structuredContent: { mode: "create", cacheScope: "private" },
+      };
+    },
+  );
+
+  // --- Tool 13: create_order — transactional order creation ---
+  registerAppTool(
+    server,
     "create_order",
     {
       description:
-        "Create a confirmed order for one of your company's customers. Provide customer and product IDs from the sales tools and a positive quantity for each product; prices are taken from the current product records.",
+        "Create a confirmed order for one of your company's customers. Provide customer and product IDs from the sales tools and a positive quantity for each product; prices are taken from the current product records. Opens an interactive form that confirms the new order, and returns a text summary for clients without widgets.",
       inputSchema: createOrderSchema,
       annotations: {
         readOnlyHint: false,
@@ -648,6 +696,7 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
         idempotentHint: false,
         openWorldHint: false,
       },
+      _meta: { ui: { resourceUri: ORDER_FORM_URI } },
     },
     async (input): Promise<CallToolResult> => {
       try {
@@ -686,7 +735,7 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
     },
   );
 
-  // --- Tool 13: compare_designs — normalized vs denormalized comparison ---
+  // --- Tool 14: compare_designs — normalized vs denormalized comparison ---
   server.registerTool(
     "compare_designs",
     {
@@ -736,7 +785,7 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
     },
   );
 
-  // --- Tool 14: list_my_companies — memberships, no company switch ---
+  // --- Tool 15: list_my_companies — memberships, no company switch ---
   server.registerTool(
     "list_my_companies",
     {
@@ -771,7 +820,7 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
     },
   );
 
-  // --- Tool 15: get_company_settings — any member, cached per company ---
+  // --- Tool 16: get_company_settings — any member, cached per company ---
   server.registerTool(
     "get_company_settings",
     {
@@ -808,7 +857,7 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
     },
   );
 
-  // --- Tool 16: update_company_settings — admin only ---
+  // --- Tool 17: update_company_settings — admin only ---
   server.registerTool(
     "update_company_settings",
     {
@@ -850,7 +899,7 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
     },
   );
 
-  // --- Tool 17: invite_member — admin only, no email sent ---
+  // --- Tool 18: invite_member — admin only, no email sent ---
   server.registerTool(
     "invite_member",
     {
@@ -891,7 +940,7 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
     },
   );
 
-  // --- Tool 18: remove_member — admin only, destructive ---
+  // --- Tool 19: remove_member — admin only, destructive ---
   server.registerTool(
     "remove_member",
     {
@@ -928,7 +977,7 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
     },
   );
 
-  // --- Tool 19: search_sales_policy — tenant-scoped vector search ---
+  // --- Tool 20: search_sales_policy — tenant-scoped vector search ---
   server.registerTool(
     "search_sales_policy",
     {
@@ -974,7 +1023,7 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
     },
   );
 
-  // --- Tool 20: find_products — tenant-scoped product similarity ---
+  // --- Tool 21: find_products — tenant-scoped product similarity ---
   server.registerTool(
     "find_products",
     {
@@ -1079,6 +1128,69 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
         throw new Error("Schema not available", { cause: error });
       }
     },
+  );
+
+  // --- UI resources: the widgets the tools above point to ---
+  // Each string is a self-contained HTML app bundled by `npm run build:widgets`
+  // and imported as text by wrangler, because a Worker cannot read files.
+  registerAppResource(
+    server,
+    "Stockroom Orders Table",
+    ORDERS_TABLE_URI,
+    {
+      description:
+        "An interactive table of the caller's company orders, with pagination.",
+      _meta: { ui: { prefersBorder: true } },
+    },
+    async () => ({
+      contents: [
+        {
+          uri: ORDERS_TABLE_URI,
+          mimeType: RESOURCE_MIME_TYPE,
+          text: ordersTableHtml,
+        },
+      ],
+    }),
+  );
+
+  registerAppResource(
+    server,
+    "Stockroom Sales Chart",
+    SALES_CHART_URI,
+    {
+      description:
+        "An interactive bar chart of the caller's company sales summary, with a data table.",
+      _meta: { ui: { prefersBorder: true } },
+    },
+    async () => ({
+      contents: [
+        {
+          uri: SALES_CHART_URI,
+          mimeType: RESOURCE_MIME_TYPE,
+          text: salesChartHtml,
+        },
+      ],
+    }),
+  );
+
+  registerAppResource(
+    server,
+    "Stockroom Order Form",
+    ORDER_FORM_URI,
+    {
+      description:
+        "An order-entry form that calls create_order back through the host.",
+      _meta: { ui: { prefersBorder: true } },
+    },
+    async () => ({
+      contents: [
+        {
+          uri: ORDER_FORM_URI,
+          mimeType: RESOURCE_MIME_TYPE,
+          text: orderFormHtml,
+        },
+      ],
+    }),
   );
 
   return server;
