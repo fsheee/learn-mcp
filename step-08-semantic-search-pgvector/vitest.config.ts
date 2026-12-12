@@ -24,6 +24,15 @@ export default defineConfig({
   plugins: [
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },
+      // Unit tests and CI run offline: no Cloudflare login and no remote bindings.
+      remoteBindings: false,
+      miniflare: {
+        bindings: {
+          // Tests use a deterministic embedder, so they never call Workers AI.
+          // Production and the measured eval leave this unset and use bge-m3.
+          USE_TEST_EMBEDDER: "true",
+        },
+      },
     }),
   ],
 });
