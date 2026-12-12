@@ -1,0 +1,60 @@
+{
+	"name": "learn-mcp-step-10",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-12-11",
+	"kv_namespaces": [
+		{
+			"binding": "SETTINGS_KV",
+			"id": "REPLACE_WITH_STEP10_KV_ID"
+		}
+	],
+	"hyperdrive": [
+		{
+			"binding": "HYPERDRIVE",
+			// Shared Hyperdrive config for step 10 shared-tier companies.
+			"id": "REPLACE_WITH_STEP10_HYPERDRIVE_ID"
+		},
+		{
+			"binding": "HYPERDRIVE_ENTERPRISE",
+			// Enterprise Hyperdrive config for step 10 dedicated databases.
+			"id": "REPLACE_WITH_STEP10_HYPERDRIVE_ENTERPRISE_ID"
+		}
+	],
+	"d1_databases": [
+		{
+			"binding": "AUTH_D1",
+			"database_name": "learn-mcp-step-10-auth",
+			"database_id": "REPLACE_WITH_STEP10_D1_ID",
+			// D1's auth migrations live in their own folder; migrations/ holds the
+			// Neon Postgres files, which are not SQLite.
+			"migrations_dir": "migrations/d1"
+		}
+	],
+	"vars": {
+		"BETTER_AUTH_URL": "https://learn-mcp-step-10.fsheekhi.workers.dev",
+		"RETRIEVAL_SIMILARITY_THRESHOLD": "0.75"
+	},
+	"ai": {
+		"binding": "AI"
+	},
+	// Skill markdown is imported as text, the same way widget HTML is. The rule
+	// is marked fallthrough so wrangler's built-in rules still apply, and the
+	// `**/*.html` rule keeps handling the built widgets. A Worker has no
+	// filesystem, so the skill files must be bundled at deploy time.
+	"rules": [
+		{
+			"type": "Text",
+			"globs": ["**/*.md"],
+			"fallthrough": true
+		}
+	],
+	"alias": {
+		"zod/v4": "zod"
+	},
+	"secrets": {
+		"required": [
+			"BETTER_AUTH_SECRET",
+			"RESEND_API_KEY"
+		]
+	}
+}
