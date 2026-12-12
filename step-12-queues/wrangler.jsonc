@@ -5,7 +5,7 @@
 	"kv_namespaces": [
 		{
 			"binding": "SETTINGS_KV",
-			"id": "REPLACE_WITH_STEP12_KV_ID"
+			"id": "a9cb670d219d472f9712d913c5578f9a"
 		}
 	],
 	// One Durable Object per signed-in user holds the draft order and the
@@ -23,29 +23,37 @@
 	"migrations": [
 		{
 			"tag": "v1",
-			"new_sqlite_classes": ["UserState"]
+			"new_sqlite_classes": [
+				"UserState"
+			]
 		}
 	],
 	"hyperdrive": [
 		{
 			"binding": "HYPERDRIVE",
 			// Shared Hyperdrive config for step 12 shared-tier companies.
-			"id": "REPLACE_WITH_STEP12_HYPERDRIVE_ID"
+			"id": "46e463ce57cf45289acd41181d369051"
 		},
 		{
 			"binding": "HYPERDRIVE_ENTERPRISE",
 			// Enterprise Hyperdrive config for step 12 dedicated databases.
-			"id": "REPLACE_WITH_STEP12_HYPERDRIVE_ENTERPRISE_ID"
+			"id": "32b1c7f7cf2649d8bba83e21fd4802ff"
 		}
 	],
 	"d1_databases": [
 		{
 			"binding": "AUTH_D1",
 			"database_name": "learn-mcp-step-12-auth",
-			"database_id": "REPLACE_WITH_STEP12_D1_ID",
+			"database_id": "b78adc08-8cae-4bd2-a08e-65ce608e3f01",
 			// D1's auth migrations live in their own folder; migrations/ holds the
 			// Neon Postgres files, which are not SQLite.
 			"migrations_dir": "migrations/d1"
+		},
+		{
+			"binding": "learn_mcp_step_12_auth",
+			"database_name": "learn-mcp-step-12-auth",
+			"database_id": "b78adc08-8cae-4bd2-a08e-65ce608e3f01",
+			"remote": true
 		}
 	],
 	"queues": {
@@ -59,7 +67,6 @@
 			{
 				"queue": "learn-mcp-step-12-order-imports",
 				"max_batch_size": 50,
-				"max_batch_timeout_ms": 5000,
 				"max_retries": 3,
 				"dead_letter_queue": "learn-mcp-step-12-order-imports-dlq"
 			}
@@ -79,7 +86,9 @@
 	"rules": [
 		{
 			"type": "Text",
-			"globs": ["**/*.md"],
+			"globs": [
+				"**/*.md"
+			],
 			"fallthrough": true
 		}
 	],

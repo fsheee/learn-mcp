@@ -1,4 +1,4 @@
-Live MCP URL:https://learn-mcp-step-08.fsheekhi.workers.dev/mcp
+Live MCP URL: https://learn-mcp-step-08.fsheekhi.workers.dev/mcp
 
 Deployment verified: 2026-12-11T20:10:48.636Z (latest)
 - Worker: learn-mcp-step-08
@@ -22,7 +22,11 @@ Tenant isolation and CI:
 - `test/tenancy/isolation.test.ts` gives both companies a passage with the same embedding, so either would match the question, then proves each company's search returns only its own rule. It also proves a search whose company argument disagrees with the transaction returns nothing.
 - `src/tools/semanticSearch.test.ts` covers the deterministic test embedder, thresholds, dimension checks and invalid tool arguments.
 - `.github/workflows/step-08-retrieval.yml` runs the typecheck, the tests and `npm run eval:retrieval` with `USE_TEST_EMBEDDER=true`; it fails when the question set stops finding a source or an off-topic question stops abstaining. The test embedder is lexical, so CI uses a calibrated threshold of 0.3; the measured run above uses the real model and 0.57.
--
+
+## Deployment follow-up (open)
+- Both Hyperdrive configs still connect as `neondb_owner`, which has `BYPASSRLS`, and query caching is enabled. The tools filter by `org_id` from the verified token, but PostgreSQL is not enforcing RLS as a second layer in the deployed Worker.
+- Fix: set a password for the `NOBYPASSRLS` connector role (`stockroom_step07_connector` or `stockroom_step08_connector`), point both Hyperdrive configs at it with caching disabled, redeploy, and re-run the cross-tenant check. Not done yet because it changes account resources and needs approval.
+
 ## Checklist
 - [x] pgvector extension enabled in Neon Postgres
 - [x] Vector embeddings (1024 dims) with Workers AI bge-m3
@@ -35,7 +39,7 @@ Tenant isolation and CI:
 - [x] CI pipeline with test embedder (threshold 0.3)
 - [x] Local development setup (Docker + pgvector/pgvector:pg17)
 - [x] Deployed to Cloudflare Workers
-- 
+
 ## Reflection
 What I learned: How to use pgvector in Neon Postgres alongside Cloudflare Workers AI (bge-m3 embeddings) to enable semantic search with row-level security and threshold-based abstention.
 
