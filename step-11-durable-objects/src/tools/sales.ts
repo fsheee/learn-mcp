@@ -545,7 +545,10 @@ export async function createOrder(
       [orgId, input.customerId],
     );
     if (customer.rows.length === 0) {
-      throw new OrderValidationError('customer_unavailable', 'Customer is unavailable for this company.');
+      throw new OrderValidationError(
+        'customer_unavailable',
+        'No customer with that ID belongs to your company. Call list_customers to get a valid numeric customer ID.',
+      );
     }
 
     const user = await client.query(
@@ -556,7 +559,10 @@ export async function createOrder(
       [orgId, userId],
     );
     if (user.rows.length === 0) {
-      throw new OrderValidationError('user_unavailable', 'Your sales profile is unavailable for this company.');
+      throw new OrderValidationError(
+        'user_unavailable',
+        'Your sign-in is not linked to a sales profile in this company. Sign in again, or ask a company admin to add you.',
+      );
     }
 
     const productIds = input.items.map((item) => item.productId);
@@ -573,7 +579,7 @@ export async function createOrder(
       if (!product || product.is_active !== true) {
         throw new OrderValidationError(
           'products_unavailable',
-          'One or more products are unavailable for this company.',
+          'One or more product IDs are unknown or inactive for your company. Call list_products to get valid numeric product IDs.',
         );
       }
       return {

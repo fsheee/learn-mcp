@@ -148,8 +148,12 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
   }
 
   function logSafeFailure(toolName: string, error: unknown): void {
+    // The SQLSTATE names the error class (a missing column, a missing grant)
+    // without exposing any data, and it is what makes a failure diagnosable
+    // from `wrangler tail` instead of a bare "failed".
     console.error(`${toolName} failed`, {
       name: error instanceof Error ? error.name : "UnknownError",
+      sqlstate: getSqlState(error) ?? null,
     });
   }
 
@@ -225,6 +229,56 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
     return typeof code === "string" && /^[0-9A-Z]{5}$/.test(code)
       ? code
       : undefined;
+  }
+
+  /**
+   * Turns a database failure into a tool result the model can act on.
+   *
+   * A bare "please try again" hides the two failures that actually happen here:
+   * a migration that was never applied (SQLSTATE 42703, an undefined column)
+   * and a connector role without a grant (42501). Both are fixed by a human, so
+   * the message names the fix instead of inviting a pointless retry.
+   */
+  function databaseFailure(
+    toolName: string,
+    code: string,
+    outcome: string,
+    error: unknown,
+  ): CallToolResult {
+    logSafeFailure(toolName, error);
+    const sqlstate = getSqlState(error);
+    let hint: string;
+    switch (sqlstate) {
+      case "42703": // undefined_column
+      case "42P01": // undefined_table
+      case "42883": // undefined_function
+        hint =
+          "The database is missing a migration that this server needs. An administrator must apply the pending migration (npm run migrate) before this can work";
+        break;
+      case "42501": // insufficient_privilege
+        hint =
+          "The database role this server connects with is missing a permission. An administrator must apply the migrations that grant it";
+        break;
+      case "23503": // foreign_key_violation
+        hint =
+          "A record this order refers to no longer exists. Reload the customer and products with list_customers and list_products, then try again";
+        break;
+      case "23505": // unique_violation
+        hint =
+          "A matching order already exists. Retrying the same submission is safe and returns that order";
+        break;
+      case "40001": // serialization_failure
+      case "40P01": // deadlock_detected
+        hint = "The database was busy. Retrying in a moment is safe";
+        break;
+      default:
+        hint = "Retrying in a moment is usually enough";
+    }
+    return {
+      content: [{ type: "text", text: `The order could not be created. ${outcome} ${hint}.` }],
+      structuredContent: { error: code, sqlstate: sqlstate ?? null },
+      isError: true,
+    };
   }
 
   // --- Tool 1: describe_schema — read-only system catalog ---
@@ -366,7 +420,7 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
     "list_customers",
     {
       description:
-        "List customers for your company with optional filtering by tier and search. Returns paginated results with total count.",
+        "List customers for your company with optional filtering by tier and search. Returns paginated results with total count. Each customer includes the numeric ID that get_customer, add_to_draft and create_order accept.",
       inputSchema: z.object({
         limit: z.number().int().positive().max(100).default(20).optional(),
         offset: z.number().int().min(0).default(0).optional(),
@@ -386,7 +440,10 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
             : result.customers
                 .map(
                   (c) =>
-                    `${c.name} (${c.tier}) — ${c.email ?? 'no email'} — ${c.city ?? 'no city'}`
+                    // The numeric ID is in the text because a client that shows
+                    // only text would otherwise leave the model with no way to
+                    // call add_to_draft or submit_draft, which need one.
+                    `ID ${c.id} — ${c.name} (${c.tier}) — ${c.email ?? 'no email'} — ${c.city ?? 'no city'}`
                 )
                 .join("\n");
         return {
@@ -462,7 +519,7 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
     "list_products",
     {
       description:
-        "List products for your company with optional filtering by category and search. Returns paginated results with total count.",
+        "List products for your company with optional filtering by category and search. Returns paginated results with total count. Each product includes the numeric ID that add_to_draft and create_order accept.",
       inputSchema: z.object({
         limit: z.number().int().positive().max(100).default(20).optional(),
         offset: z.number().int().min(0).default(0).optional(),
@@ -482,7 +539,9 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
             : result.products
                 .map(
                   (p) =>
-                    `${p.name} (${p.sku}) — ${p.category ?? 'no category'} — $${p.price.toFixed(2)}`
+                    // The numeric ID is in the text because add_to_draft takes
+                    // one, and a text-only client never sees structuredContent.
+                    `ID ${p.id} — ${p.name} (${p.sku}) — ${p.category ?? 'no category'} — $${p.price.toFixed(2)}`
                 )
                 .join("\n");
         return {
@@ -782,11 +841,12 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
           };
         }
         logSafeFailure("create_order", error);
-        return {
-          content: [{ type: "text", text: "The order could not be created. Please try again." }],
-          structuredContent: { error: "create_order_failed" },
-          isError: true,
-        };
+        return databaseFailure(
+          "create_order",
+          "create_order_failed",
+          "Nothing was saved.",
+          error,
+        );
       }
     },
   );
@@ -1140,7 +1200,7 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
     "find_products",
     {
       description:
-        "Find products in your company by describing what you need. Results include the product name, SKU, description and similarity; no company or user ID is accepted.",
+        "Find products in your company by describing what you need. Results include the numeric product ID, name, SKU, description and similarity; no company or user ID is accepted.",
       inputSchema: findProductsInputSchema,
       outputSchema: findProductsOutputSchema,
       annotations: { readOnlyHint: true },
@@ -1159,7 +1219,8 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
           : result.products
               .map(
                 (product) =>
-                  `${product.name} (${product.sku}) — ${product.description} (${product.similarity.toFixed(3)})`,
+                  // Same reason as list_products: the model needs the ID to act.
+                  `ID ${product.id} — ${product.name} (${product.sku}) — ${product.description} (${product.similarity.toFixed(3)})`,
               )
               .join("\n");
         return {
@@ -1426,16 +1487,12 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
           };
         }
         logSafeFailure("submit_draft", error);
-        return {
-          content: [
-            {
-              type: "text",
-              text: "The order could not be created. The draft is still here; please try again.",
-            },
-          ],
-          structuredContent: { error: "submit_draft_failed" },
-          isError: true,
-        };
+        return databaseFailure(
+          "submit_draft",
+          "submit_draft_failed",
+          "The draft is still here; nothing was saved.",
+          error,
+        );
       }
 
       try {

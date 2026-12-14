@@ -1,5 +1,18 @@
 LIVE MCP URL: https://learn-mcp-step-11.fsheekhi.workers.dev/mcp
 
+## Deployment
+
+| Item | Value |
+| --- | --- |
+| Worker name | `learn-mcp-step-11` |
+| Worker URL | https://learn-mcp-step-11.fsheekhi.workers.dev |
+| MCP URL | https://learn-mcp-step-11.fsheekhi.workers.dev/mcp |
+| Deploy version ID | `16360cc5-7aa6-4d4b-b599-3da41acf1814` |
+
+- **Logs:** `npx wrangler tail learn-mcp-step-11`
+- **Bindings:** `USER_STATE` (Durable Object), `SETTINGS_KV` (KV), `AUTH_D1` (D1), `HYPERDRIVE`, `HYPERDRIVE_ENTERPRISE`, `AI`
+- **Env vars:** `BETTER_AUTH_URL`, `RETRIEVAL_SIMILARITY_THRESHOLD` (`0.75`)
+
 ## What I built
 
 This step adds **Durable Objects** for per-user state to the Stockroom sales server. Two Durable Object classes are implemented:
@@ -35,6 +48,11 @@ npm test             # 119 tests including tenancy isolation, rate limit, alarm
 npm run deploy       # deploy to Cloudflare as learn-mcp-step-11
 # List durable object names
 npx cf durable-objects namespaces list
+
+# D1: the database is <worker-name>-auth, not <worker-name>, and the auth
+# tables have no prefix (user, session, organization, member, ...)
+npx wrangler d1 list
+npx wrangler d1 execute learn-mcp-step-11-auth --remote --command "SELECT id, email, name FROM [user] LIMIT 5;"
 
 ```
 
