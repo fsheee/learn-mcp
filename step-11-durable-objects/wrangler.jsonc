@@ -48,12 +48,6 @@
 			// D1's auth migrations live in their own folder; migrations/ holds the
 			// Neon Postgres files, which are not SQLite.
 			"migrations_dir": "migrations/d1"
-		},
-		{
-			"binding": "learn_mcp_step_11_auth",
-			"database_name": "learn-mcp-step-11-auth",
-			"database_id": "8f955fd7-cfd7-47c1-a4d1-b8259f1fe8e4",
-			"remote": true
 		}
 	],
 	"vars": {

@@ -2,13 +2,12 @@
  * Database client for business data (Neon Postgres).
  *
  * The Worker uses Hyperdrive in production and the URL fallbacks only for local
- * development and scripts. Both the shared and enterprise pools are initialized
- * here; the tenant router chooses between them.
+ * development and scripts. Both the shared and enterprise databases are
+ * registered here; the tenant router chooses between them.
  */
 
 import {
   initPool,
-  getPool,
   query,
   transaction,
   closePool,
@@ -24,13 +23,13 @@ import {
 export function initDb(env: DatabaseBindings): void {
   initPool('HYPERDRIVE', resolveConnectionString(env, 'HYPERDRIVE'));
 
-  // The enterprise pool is optional in local unit tests, but a real enterprise
-  // request must fail clearly if it is missing.
+  // The enterprise database is optional in local unit tests, but a real
+  // enterprise request must fail clearly if it is missing.
   const enterprise = resolveOptionalConnectionString(env, 'HYPERDRIVE_ENTERPRISE');
   if (enterprise) {
     initPool('HYPERDRIVE_ENTERPRISE', enterprise);
   }
 }
 
-// Re-export pool functions for new code
-export { getPool, query, transaction, closePool, closePools, type QueryResult };
+// Re-export database functions for new code
+export { query, transaction, closePool, closePools, type QueryResult };
