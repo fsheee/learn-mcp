@@ -29,7 +29,8 @@ export { sameOrigin } from "./http";
 /** Resolves once, then reuses the lazily loaded handler for this isolate. */
 let handler: Promise<RequestHandler> | undefined;
 /** Resolves once, then reuses the lazily loaded queue handler for this isolate. */
-let queueHandler: Promise<(messages: { body: unknown }[], env: Env, ctx: ExecutionContext) => Promise<void>> | undefined;
+type QueuedMessage = { body: unknown; attempts?: number };
+let queueHandler: Promise<(messages: QueuedMessage[], env: Env, ctx: ExecutionContext) => Promise<void>> | undefined;
 
 export default {
   async fetch(request: Request): Promise<Response> {
@@ -37,7 +38,7 @@ export default {
     return (await handler)(request);
   },
 
-  async queue(batch: { messages: { body: unknown }[]; env: Env; ctx: ExecutionContext }): Promise<void> {
+  async queue(batch: { messages: QueuedMessage[]; env: Env; ctx: ExecutionContext }): Promise<void> {
     queueHandler ??= import("./worker").then((module) => module.queueHandler);
     await (await queueHandler)(batch.messages, batch.env, batch.ctx);
   },

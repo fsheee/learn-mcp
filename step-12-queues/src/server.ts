@@ -78,7 +78,7 @@ import { initDb, query as queryDatabase } from "./db/client";
 import { forTenant } from "./db/forTenant";
 import { COMPANY_SETTINGS_RESOURCE_URI, SCHEMA_RESOURCE_URI } from "./resources";
 import type { QueryExecutor } from "./db/query";
-import type { UserContext } from "./tenant";
+import { tenantEnvelope, type UserContext } from "./tenant";
 import {
   bulkImportOrdersInputSchema,
   bulkImportOrdersOutputSchema,
@@ -89,6 +89,9 @@ import {
   createImportRecord,
   getImportStatus,
   listImports,
+  markImportFailed,
+  IMPORT_BATCH_SIZE,
+  chunkQueueMessages,
   type ImportBatchMessage,
 } from "./tools/imports";
 
@@ -1626,7 +1629,7 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
     "bulk_import_orders",
     {
       description:
-        "Import orders from CSV text in the background. The CSV must have columns: customerId, productId, quantity (required); orderDate, notes (optional). Max 500 rows per upload. Returns an import ID to track status with get_import_status. Use this for bulk order entry when the user has many orders to add at once.",
+        "Import orders from CSV text in the background. The CSV needs a header row with customerId, productId and quantity (required), and orderDate and notes (optional). Up to 5,000 rows per upload. Returns an import ID to track progress with get_import_status. Use this for bulk order entry when the user has many orders to add at once.",
       inputSchema: bulkImportOrdersInputSchema,
       outputSchema: bulkImportOrdersOutputSchema,
       annotations: {
@@ -1648,23 +1651,40 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
           createImportRecord(query, ctx.orgId, ctx.userId, ctx.requestId, input.filename ?? "upload.csv", rows.length),
         );
 
-        // Split into batches of 50
-        const batches = chunkArray(rows, 50);
+        // Split into batches of 50 and build one message per batch. Every
+        // message carries the tenant envelope built from the verified request,
+        // so the consumer never reads a company or user ID from the CSV.
+        const envelope = tenantEnvelope(ctx);
+        const batches = chunkArray(rows, IMPORT_BATCH_SIZE);
         const totalBatches = batches.length;
-
-        // Send each batch to the queue
-        const queue = env.ORDER_IMPORT_QUEUE;
-        for (let i = 0; i < totalBatches; i++) {
-          const message: ImportBatchMessage = {
-            orgId: ctx.orgId,
-            userId: ctx.userId,
-            requestId: ctx.requestId,
+        const messages = batches.map((batchRows, batchIndex) => ({
+          body: {
+            ...envelope,
             importId,
-            batchIndex: i,
+            batchIndex,
             totalBatches,
-            rows: batches[i],
-          };
-          await queue.send(message);
+            rows: batchRows,
+          } satisfies ImportBatchMessage,
+        }));
+
+        const queue = env.ORDER_IMPORT_QUEUE;
+        try {
+          // Each sendBatch call carries at most 100 messages and about 256 KB;
+          // a large file is sent in several calls so the tool stays inside both.
+          for (const group of chunkQueueMessages(messages)) {
+            await queue.sendBatch(group);
+          }
+        } catch (error) {
+          // The import row exists but no batch is queued, so it must not look
+          // pending forever. Record why before reporting the failure.
+          await forTenant(ctx, ({ query }) =>
+            markImportFailed(
+              query,
+              importId,
+              "The batches could not be queued. Please try the import again.",
+            ),
+          ).catch((recordError) => logSafeFailure("bulk_import_orders_record_failure", recordError));
+          throw error;
         }
 
         return {
@@ -1702,7 +1722,7 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
     "get_import_status",
     {
       description:
-        "Check the status of a background order import started with bulk_import_orders. Returns rows processed, succeeded, failed, and current status (pending, processing, completed, failed).",
+        "Check the status of a background order import started with bulk_import_orders. Returns status (pending, processing, completed, failed), rows processed, succeeded, failed, a progress percentage, and the last error.",
       inputSchema: getImportStatusInputSchema,
       outputSchema: getImportStatusOutputSchema,
       annotations: { readOnlyHint: true },
@@ -1724,6 +1744,7 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
           `Processed: ${result.rowsProcessed}\n` +
           `Succeeded: ${result.rowsSucceeded}\n` +
           `Failed: ${result.rowsFailed}\n` +
+          `Progress: ${result.progressPercent}%\n` +
           `Status: ${result.status}\n` +
           (result.lastError ? `Last error: ${result.lastError}\n` : "") +
           `Created: ${result.createdAt}\n` +

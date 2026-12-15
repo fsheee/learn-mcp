@@ -1,0 +1,11 @@
+customerId,productId,quantity,orderDate,notes
+43,81,1,2026-12-01,bulk import demo
+44,82,2,2026-12-02,
+45,83,3,2026-12-03,
+46,84,4,2026-12-04,bulk import demo
+47,85,1,2026-12-05,
+48,86,2,2026-12-06,
+49,87,3,2026-12-07,bulk import demo
+43,88,4,2026-12-08,
+44,81,1,2026-12-09,
+45,82,2,2026-12-10,bulk import demo

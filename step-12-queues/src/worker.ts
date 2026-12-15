@@ -1,4 +1,4 @@
-import { env } from "cloudflare:workers";
+﻿import { env } from "cloudflare:workers";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { requireMcpAuth } from "@better-auth/mcp";
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
@@ -8,14 +8,18 @@ import { consentPage, errorPage, signInPage, signUpPage, forgotPasswordPage, res
 import { createServer } from "./server";
 import { contextFromAuthInfo } from "./server";
 import { resolveUserContext } from "./tenant";
-import { initDb } from "./db/client";
+import { initDb, isDatabaseUnavailable } from "./db/client";
 import { createDb } from "./db";
 import { transaction, asQueryExecutor } from "./db/pool";
 import { html, sameOrigin } from "./http";
-import { handleChooseCompany, handleAcceptInvitation } from "./companyPages";
-import { processImportBatch, incrementImportCounters, markImportCompleted, markImportFailed } from "./tools/imports";
+import { handleChooseCompany, handleCreateCompany, handleAcceptInvitation } from "./companyPages";
+import { markImportFailed } from "./tools/imports";
+import { handleImportBatch, importBatchMessageSchema, isFinalImportAttempt } from "./queue";
+import type { ImportBatchMessage } from "./queue";
+import { bindingForTier } from "./db/tenantRouter";
+import { readTenantTier } from "./db/tenantRegistry";
 import { member } from "./db/schema";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
 /**
  * One handler for the whole Worker lifetime. `createMcpHandler` calls the
@@ -95,6 +99,10 @@ export async function handleRequest(request: Request): Promise<Response> {
     return handleChooseCompany(request, auth, workerEnv);
   }
 
+  if (url.pathname === "/create-company") {
+    return handleCreateCompany(request, auth, workerEnv);
+  }
+
   if (url.pathname === "/accept-invitation") {
     return handleAcceptInvitation(request, auth, workerEnv);
   }
@@ -138,6 +146,20 @@ async function handleMcp(request: Request, workerEnv: Env, auth: Auth): Promise<
         // guessing a tenant. Keep the reason in the logs: echoing database or
         // membership details to the client would leak internals.
         console.error("MCP tenant resolution failed", error);
+
+        // A slow or unreachable Neon compute is not the caller's fault and
+        // will usually answer a retry, so say so instead of refusing the user.
+        if (isDatabaseUnavailable(error)) {
+          return Response.json(
+            {
+              error: "temporarily_unavailable",
+              error_description:
+                "The business database is not responding. Try again in a few seconds.",
+            },
+            { status: 503, headers: { "retry-after": "5" } },
+          );
+        }
+
         return Response.json(
           {
             error: "forbidden",
@@ -504,123 +526,111 @@ async function handleResetPassword(
 
 /**
  * Queue consumer handler for order import batches.
- * Validates the tenant envelope, re-checks membership and role, then processes the batch.
- * Idempotent: uses importId + batchIndex as unique key per batch.
+ *
+ * The decision logic lives in `queue.ts`, which is unit-tested with fakes. This
+ * adapter supplies the real dependencies: D1 for the membership re-check and
+ * Neon (through the tenant router) for the batch's transaction.
  */
-export async function queueHandler(
-  messages: { body: unknown }[],
+
+/** Reads the caller's current membership in one company from D1. */
+async function readImportMembership(
   env: Env,
-  ctx: ExecutionContext,
+  userId: string,
+  orgId: string,
+): Promise<{ role: string } | null> {
+  const db = createDb(env.AUTH_D1);
+  // Both halves of the key: a user can belong to several companies, so a
+  // userId-only lookup could find a different company and wrongly report that
+  // the caller has been removed.
+  const rows = await db
+    .select({ role: member.role })
+    .from(member)
+    .where(and(eq(member.userId, userId), eq(member.organizationId, orgId)))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+/** Runs one import callback inside a tenant transaction on the right database. */
+async function runImportTransaction<T>(
+  env: Env,
+  orgId: string,
+  callback: (exec: ReturnType<typeof asQueryExecutor>) => Promise<T>,
+): Promise<T> {
+  initDb(env);
+  // A tier lookup failure is thrown, never treated as shared: guessing would
+  // send an enterprise company's rows to the shared database.
+  const tier = await readTenantTier(orgId);
+  const binding = bindingForTier(tier);
+
+  return transaction(async (client) => {
+    await client.query("SELECT set_config('app.tenant_id', $1, true)", [orgId]);
+    return callback(asQueryExecutor(client));
+  }, binding);
+}
+
+/**
+ * Records a batch failure on the import row in its own transaction, because
+ * the failed batch's transaction was rolled back.
+ *
+ * On the final attempt the import is marked failed; earlier attempts only
+ * record the reason, so a retry that succeeds can still complete the import.
+ */
+async function recordImportFailure(
+  env: Env,
+  message: ImportBatchMessage,
+  error: unknown,
+  finalAttempt: boolean,
 ): Promise<void> {
-  for (const message of messages) {
-    const body = message.body as ImportBatchMessage;
-    const { orgId, userId, requestId, importId, batchIndex, totalBatches, rows } = body;
-
-    // Validate tenant envelope
-    if (!orgId || !userId || !requestId || !importId) {
-      console.error("Queue message missing tenant envelope fields", { importId, batchIndex });
-      // Don't retry - bad message format
-      continue;
-    }
-
-    // Re-check membership and role before processing
-    const auth = createAuth(env);
-    const db = createDb(env.AUTH_D1);
-
-    const membership = await db.select().from(member).where(eq(member.userId, userId)).limit(1);
-    if (membership.length === 0 || membership[0].organizationId !== orgId) {
-      console.error("User no longer member of org", { orgId, userId, importId, batchIndex });
-      // Don't retry - user no longer has access
-      continue;
-    }
-
-    // Initialize DB for this org's tier
-    initDb(env);
-
-    let poolBinding: "HYPERDRIVE" | "HYPERDRIVE_ENTERPRISE" = "HYPERDRIVE";
-    // Read tenant tier from Neon registry
-    try {
-      const { readTenantTier } = await import("./db/tenantRegistry");
-      const tier = await readTenantTier(orgId);
-      poolBinding = tier === "enterprise" ? "HYPERDRIVE_ENTERPRISE" : "HYPERDRIVE";
-    } catch {
-      // Default to shared if tier lookup fails
-    }
-
-    const { getPool } = await import("./db/pool");
-    const pool = getPool(poolBinding);
-
-    try {
-      await transaction(async (client) => {
-        const exec = asQueryExecutor(client);
-
-        // Set tenant for RLS
-        await exec("SELECT set_config('app.tenant_id', $1, true)", [orgId]);
-
-        // If this is the first batch, mark import as processing
-        if (batchIndex === 0) {
-          await exec(
-            `UPDATE public.imports SET status = 'processing', updated_at = NOW() WHERE id = $1`,
-            [importId],
-          );
-        }
-
-        // Process the batch
-        const result = await processImportBatch(exec, orgId, userId, requestId, importId, rows);
-
-        // Increment counters
-        await exec(
-          `UPDATE public.imports
-           SET rows_processed = rows_processed + $2,
-               rows_succeeded = rows_succeeded + $2 - $3,
-               rows_failed = rows_failed + $3,
-               updated_at = NOW()
-           WHERE id = $1`,
-          [importId, result.succeeded + result.failed, result.failed],
-        );
-
-        // If this is the last batch, mark as completed or failed
-        if (batchIndex === totalBatches - 1) {
-          const statusResult = await exec(
-            `SELECT rows_failed FROM public.imports WHERE id = $1`,
-            [importId],
-          );
-          const totalFailed = Number((statusResult[0] as Record<string, unknown> | undefined)?.rows_failed ?? 0);
-          if (totalFailed > 0) {
-            await exec(
-              `UPDATE public.imports SET status = 'failed', last_error = $2, updated_at = NOW() WHERE id = $1`,
-              [importId, `${totalFailed} row(s) failed during import`],
-            );
-          } else {
-            await exec(
-              `UPDATE public.imports SET status = 'completed', updated_at = NOW() WHERE id = $1`,
-              [importId],
-            );
-          }
-        }
-      });
-    } catch (error) {
-      console.error("Batch processing failed", { importId, batchIndex, error });
-      // The error will trigger a retry (up to max_retries)
-      // After max retries, the message goes to DLQ
-      throw error;
-    }
+  const reason = error instanceof Error ? error.message : String(error);
+  try {
+    await runImportTransaction(env, message.orgId, (exec) =>
+      markImportFailed(exec, message.importId, reason, finalAttempt),
+    );
+  } catch (recordError) {
+    // The batch is still thrown away for a retry; only the note is lost.
+    console.error("Could not record the order import failure", {
+      importId: message.importId,
+      recordError,
+    });
   }
 }
 
-// Queue message type for imports
-interface ImportBatchMessage {
-  orgId: string;
-  userId: string;
-  requestId: string;
-  importId: string;
-  batchIndex: number;
-  totalBatches: number;
-  rows: {
-    customerId: string;
-    productId: string;
-    quantity: number;
-    orderDate?: string;
-    notes?: string;
-  }[];
+export async function queueHandler(
+  messages: { body: unknown; attempts?: number }[],
+  env: Env,
+  _ctx: ExecutionContext,
+): Promise<void> {
+  for (const message of messages) {
+    try {
+      const outcome = await handleImportBatch(message.body, {
+        readMembership: (userId, orgId) =>
+          readImportMembership(env, userId, orgId),
+        runInTenantTransaction: (orgId, run) =>
+          runImportTransaction(env, orgId, run),
+      });
+
+      if (outcome === "membership-revoked") {
+        console.warn("Order import stopped before writing", {
+          batchIndex: (message.body as { batchIndex?: number }).batchIndex,
+        });
+      }
+    } catch (error) {
+      console.error("Order import batch failed; the queue will retry it", error);
+
+      const parsed = importBatchMessageSchema.safeParse(message.body);
+      if (parsed.success) {
+        await recordImportFailure(
+          env,
+          parsed.data,
+          error,
+          isFinalImportAttempt(message.attempts),
+        );
+      }
+
+      // Throwing asks Cloudflare Queues to retry the batch. After max_retries
+      // it moves to the dead-letter queue for review, and the import row says
+      // why it stopped.
+      throw error;
+    }
+  }
 }

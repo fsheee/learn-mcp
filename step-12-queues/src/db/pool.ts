@@ -1,128 +1,195 @@
 /**
- * PostgreSQL connection pools for Neon with error handling.
- * Uses the standard `pg` library with a WebSocket connection for Cloudflare Workers.
+ * PostgreSQL access for Neon through Hyperdrive.
  *
- * There is one pool per Hyperdrive binding. A shared-tier company uses the
- * shared pool; an enterprise company uses its own. Keeping the pools separate
- * is what makes the tenant router real: a query cannot accidentally borrow the
- * other tier's connection.
+ * There is no pool in the Worker. Hyperdrive already pools connections to the
+ * origin, and a client kept between requests can outlive the request that
+ * opened it: if that request is cancelled, or its socket stalls, the pooled
+ * slot stays checked out and every later request waits for a free client
+ * forever. The runtime reports that as a hung Worker. Opening one client per
+ * query or transaction means a stalled connection can only fail its own
+ * request.
+ *
+ * The timeouts matter just as much. Neon suspends an idle compute and wakes it
+ * on the next connection, which can take several seconds. Without a limit, a
+ * slow wake looks the same as an outage; with one, the request fails fast and
+ * the client can retry against a compute that is already waking up.
  */
 
-import { Pool, PoolClient, PoolConfig } from 'pg';
-import { neonConfig } from '@neondatabase/serverless';
-import ws from 'ws';
+import { Client } from "pg";
 
-// Configure the WebSocket constructor for Cloudflare Workers
-neonConfig.webSocketConstructor = ws;
-
-const pools = new Map<string, Pool>();
+/** How long one connection to Hyperdrive may take while Neon wakes. */
+const CONNECT_TIMEOUT_MS = 10_000;
+/** How long one statement may run on the server before it is cancelled. */
+const STATEMENT_TIMEOUT_MS = 10_000;
+/** How long the client waits for a reply before it gives up on the socket. */
+const QUERY_TIMEOUT_MS = 10_000;
+/** How long closing a finished client may take before we stop waiting. */
+const CLOSE_TIMEOUT_MS = 2_000;
 
 /**
- * Initialize one pool from a binding's Hyperdrive or local connection string.
- * Safe to call once per request: an existing pool is returned unchanged.
+ * Raised when the business database cannot be reached, so the caller can
+ * answer 503 and let the client retry instead of treating it as a refusal.
  */
-export function initPool(name: string, connectionString: string): Pool {
+export class DatabaseUnavailableError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "DatabaseUnavailableError";
+  }
+}
+
+/** Connection strings, one per Hyperdrive binding. */
+const connections = new Map<string, string>();
+
+/**
+ * Remember one binding's connection string. Safe to call once per request: a
+ * binding already seen is left unchanged.
+ */
+export function initPool(name: string, connectionString: string): void {
   if (!connectionString) {
     throw new Error(`Database connection string for ${name} is not set`);
   }
-
-  const existing = pools.get(name);
-  if (existing) return existing;
-
-  const config: PoolConfig = {
-    connectionString,
-    // Neon serverless: max 1 connection per Worker instance
-    max: 1,
-    // Idle timeout: close connection after 30 seconds of inactivity
-    idleTimeoutMillis: 30_000,
-    // Connection timeout: fail fast if Neon doesn't respond
-    connectionTimeoutMillis: 10_000,
-    // Allow the pool to be created lazily
-    allowExitOnIdle: true,
-  };
-
-  const pool = new Pool(config);
-
-  // Global pool error handler (catches errors on idle clients)
-  pool.on('error', (err) => {
-    console.error(`[pg pool:${name}] Unexpected error on idle client:`, err);
-    // Don't throw — the pool will create a new client on next request
-  });
-
-  pools.set(name, pool);
-  return pool;
+  connections.set(name, connectionString);
 }
 
-/** Get an initialized pool. Throws if the binding was never configured. */
-export function getPool(name = 'HYPERDRIVE'): Pool {
-  const pool = pools.get(name);
-  if (!pool) {
+function connectionStringFor(name: string): string {
+  const connectionString = connections.get(name);
+  if (!connectionString) {
     throw new Error(`Pool ${name} not initialized. Call initDb(env) first.`);
   }
-  return pool;
+  return connectionString;
 }
 
 /**
- * Execute a query with automatic error handling.
- * Acquires a client from the named pool, attaches an error listener,
- * runs the query, and releases the client.
+ * Runs one callback on a fresh client, then closes it.
+ *
+ * A failed connect is reported as `DatabaseUnavailableError`; a failed query
+ * is left as it is, because the tool that ran it has the context to explain it.
+ */
+async function withClient<T>(
+  name: string,
+  callback: (client: Client) => Promise<T>,
+): Promise<T> {
+  const client = new Client({
+    connectionString: connectionStringFor(name),
+    connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
+    statement_timeout: STATEMENT_TIMEOUT_MS,
+    query_timeout: QUERY_TIMEOUT_MS,
+  });
+
+  // A socket can fail after the query we awaited; without a listener that
+  // becomes an unhandled error event, which would take down the whole request.
+  client.on("error", (error) => {
+    console.error(`[pg:${name}] connection error`, { name: error.name });
+  });
+
+  try {
+    await client.connect();
+  } catch (error) {
+    await closeClient(client, name);
+    throw new DatabaseUnavailableError(
+      `Could not connect to the ${name} database`,
+      { cause: error },
+    );
+  }
+
+  try {
+    return await callback(client);
+  } finally {
+    await closeClient(client, name);
+  }
+}
+
+/** Closes a client, but never lets a stuck close hold the request open. */
+async function closeClient(client: Client, name: string): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      client.end(),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, CLOSE_TIMEOUT_MS);
+      }),
+    ]);
+  } catch (error) {
+    console.error(`[pg:${name}] could not close the connection cleanly`, {
+      name: error instanceof Error ? error.name : "UnknownError",
+    });
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/**
+ * Runs one statement and returns its rows.
+ *
+ * Each call opens and closes its own client, so two concurrent tool calls can
+ * never wait on each other for a connection.
  */
 export async function query<T = Record<string, unknown>>(
   text: string,
   params?: unknown[],
-  poolName = 'HYPERDRIVE',
+  poolName = "HYPERDRIVE",
 ): Promise<{ rows: T[]; fields: Array<{ name: string }>; rowCount: number }> {
-  const pool = getPool(poolName);
-  const client = await pool.connect();
-
-  const onError = (err: Error) => {
-    console.error(`[pg client:${poolName}] Connection error:`, err.message);
-  };
-  client.on('error', onError);
-
-  try {
+  return withClient(poolName, async (client) => {
     const result = await client.query(text, params);
     return {
       rows: result.rows as T[],
-      fields: result.fields?.map((f) => ({ name: f.name })) ?? [],
+      fields: result.fields?.map((field) => ({ name: field.name })) ?? [],
       rowCount: result.rowCount ?? 0,
     };
-  } finally {
-    client.off('error', onError);
-    client.release();
-  }
+  });
 }
 
 /**
- * Run a callback inside a transaction on the named pool.
- * The callback receives a client that already has an error listener attached.
+ * Runs a callback inside a transaction on the named binding.
+ *
+ * The transaction owns one client for its whole life, so `BEGIN`, the work and
+ * `COMMIT` reach the same connection. That is what makes the tenant setting
+ * and the row-level security it drives apply to every statement in the block.
  */
 export async function transaction<T>(
-  callback: (client: PoolClient) => Promise<T>,
-  poolName = 'HYPERDRIVE',
+  callback: (client: Client) => Promise<T>,
+  poolName = "HYPERDRIVE",
 ): Promise<T> {
-  const pool = getPool(poolName);
-  const client = await pool.connect();
-
-  const onError = (err: Error) => {
-    console.error(`[pg client:${poolName}] Transaction connection error:`, err.message);
-  };
-  client.on('error', onError);
-
-  try {
-    await client.query('BEGIN');
+  return withClient(poolName, async (client) => {
+    await client.query("BEGIN");
     try {
       const result = await callback(client);
-      await client.query('COMMIT');
+      await client.query("COMMIT");
       return result;
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
+    } catch (error) {
+      // A broken connection cannot roll back; the server drops the
+      // transaction when the socket closes, so the original error matters more.
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
     }
-  } finally {
-    client.off('error', onError);
-    client.release();
-  }
+  });
+}
+
+/**
+ * Returns true when an error means the database could not be reached, so the
+ * MCP endpoint can answer 503 (retry) instead of 403 (refused).
+ */
+export function isDatabaseUnavailable(error: unknown): boolean {
+  if (error instanceof DatabaseUnavailableError) return true;
+
+  // pg keeps the socket error code on the error it throws.
+  const code = (error as { code?: unknown } | null)?.code;
+  return (
+    typeof code === "string" &&
+    [
+      "ECONNREFUSED",
+      "ECONNRESET",
+      "EHOSTUNREACH",
+      "ENETUNREACH",
+      "ENOTFOUND",
+      "ETIMEDOUT",
+      "08000",
+      "08003",
+      "08006",
+      "57P01",
+      "57P03",
+    ].includes(code)
+  );
 }
 
 import type { QueryExecutor, QueryRow, TransactionClient } from "./query";
@@ -130,30 +197,21 @@ import type { QueryExecutor, QueryRow, TransactionClient } from "./query";
 /**
  * Type for a query executor that extracts rows from a client query result.
  */
-export function asQueryExecutor(
-  client: TransactionClient,
-): QueryExecutor {
-  return async (query, params) => (await client.query(query, params)).rows as QueryRow[];
+export function asQueryExecutor(client: TransactionClient): QueryExecutor {
+  return async (query, params) =>
+    ((await client.query(query, params)).rows as QueryRow[]);
 }
 
-/** Close one pool, or every pool when no name is given. */
+/** Forget one binding, or every binding when no name is given. */
 export async function closePool(name?: string): Promise<void> {
   if (name) {
-    const pool = pools.get(name);
-    if (pool) {
-      await pool.end();
-      pools.delete(name);
-    }
+    connections.delete(name);
     return;
   }
-
-  for (const [poolName, pool] of pools) {
-    await pool.end();
-    pools.delete(poolName);
-  }
+  connections.clear();
 }
 
-/** Close every pool. Used by scripts that connect directly to Neon. */
+/** Forget every binding. Used by scripts that connect directly to Neon. */
 export async function closePools(): Promise<void> {
   await closePool();
 }

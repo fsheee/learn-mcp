@@ -176,7 +176,13 @@ export interface CreateOrderOptions {
 
 const maximumOrderTotalCents = 999_999_999_999n;
 
-function priceToCents(value: unknown): bigint {
+/**
+ * Money is calculated in integer cents, never in floating point, so a price
+ * such as 19.99 cannot drift when it is multiplied by a quantity. The bulk
+ * import reuses these two helpers so both order paths total an order the same
+ * way.
+ */
+export function priceToCents(value: unknown): bigint {
   const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(String(value));
   if (!match) {
     throw new Error('Database returned an invalid product price.');
@@ -184,7 +190,7 @@ function priceToCents(value: unknown): bigint {
   return BigInt(match[1]) * 100n + BigInt((match[2] ?? '').padEnd(2, '0'));
 }
 
-function formatCents(value: bigint): string {
+export function formatCents(value: bigint): string {
   return `${value / 100n}.${(value % 100n).toString().padStart(2, '0')}`;
 }
 

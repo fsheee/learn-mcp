@@ -1,13 +1,31 @@
 import { z } from "zod";
 import type { QueryExecutor } from "../db/query";
-import { parseCsv } from "../csv";
+import { getCsvField, parseCsv } from "../csv";
+import { formatCents, priceToCents } from "./sales";
+
+/**
+ * The largest upload this tool accepts. 5,000 rows is 100 batches of 50 — the
+ * size the step's story uses — and stays far below the queue's per-batch limit
+ * and the Worker's request limit.
+ */
+export const MAX_IMPORT_ROWS = 5_000;
+export const IMPORT_BATCH_SIZE = 50;
+/** Cloudflare Queues accepts at most 100 messages in one sendBatch call. */
+export const MAX_MESSAGES_PER_SEND = 100;
+/**
+ * …and at most 256 KB in total. Stay under it with room for the metadata
+ * Cloudflare adds to each message (about 100 bytes).
+ */
+const MAX_SEND_BATCH_BYTES = 240_000;
+
+const REQUIRED_COLUMNS = ["customerId", "productId", "quantity"] as const;
 
 /**
  * Input schema for bulk_import_orders.
- * Accepts CSV text (max 500 rows after header, so 500 rows -> 10 batches of 50).
+ * Accepts CSV text: a header row plus up to MAX_IMPORT_ROWS data rows.
  */
 export const bulkImportOrdersInputSchema = z.object({
-  csvText: z.string().min(1).max(500_000, "CSV too large (max 500KB)"),
+  csvText: z.string().min(1).max(2_000_000, "CSV too large (max 2 MB)"),
   /** Optional filename for tracking; default "upload.csv" */
   filename: z.string().max(255).default("upload.csv").optional(),
 });
@@ -42,6 +60,8 @@ export const getImportStatusOutputSchema = z.object({
   rowsProcessed: z.number().int().nonnegative(),
   rowsSucceeded: z.number().int().nonnegative(),
   rowsFailed: z.number().int().nonnegative(),
+  /** Rows processed as a whole percentage, so the model can report progress. */
+  progressPercent: z.number().int().min(0).max(100),
   status: z.enum(["pending", "processing", "completed", "failed"]),
   lastError: z.string().nullable(),
   createdAt: z.string(),
@@ -52,9 +72,11 @@ export type GetImportStatusInput = z.infer<typeof getImportStatusInputSchema>;
 export type GetImportStatusOutput = z.infer<typeof getImportStatusOutputSchema>;
 
 /**
- * CSV row shape for an order import.
- * Required columns: customerId, productId, quantity
- * Optional: orderDate (ISO 8601), notes
+ * One validated order row.
+ *
+ * `rowIndex` is the row's position in the uploaded file (1-based, excluding
+ * the header). It travels in the queue message and becomes part of the order's
+ * idempotency key, so a row keeps the same key in every batch and every retry.
  */
 export interface ImportOrderRow {
   customerId: string;
@@ -62,85 +84,111 @@ export interface ImportOrderRow {
   quantity: number;
   orderDate?: string;
   notes?: string;
+  rowIndex: number;
 }
 
 /**
- * Validates and parses CSV text into ImportOrderRow array.
- * Throws on validation errors with clear messages.
+ * One CSV row, validated with Zod. Extra columns are ignored (the schema is not
+ * strict), so a spreadsheet with a `customer_email` column still imports.
+ */
+const csvOrderRowSchema = z.object({
+  customerId: z
+    .string()
+    .trim()
+    .regex(/^\d+$/, "customerId must be the numeric customer ID"),
+  productId: z
+    .string()
+    .trim()
+    .regex(/^\d+$/, "productId must be the numeric product ID"),
+  quantity: z.coerce
+    .number()
+    .int("quantity must be a whole number")
+    .min(1, "quantity must be at least 1")
+    .max(10_000, "quantity must be at most 10000"),
+  orderDate: z
+    .string()
+    .trim()
+    .optional()
+    .refine(
+      (value) => value === undefined || !Number.isNaN(Date.parse(value)),
+      "orderDate must be a valid ISO 8601 date",
+    ),
+  notes: z.string().trim().max(500, "notes must be at most 500 characters").optional(),
+});
+
+/** Turns an empty spreadsheet cell into `undefined`, so optional fields are optional. */
+function optionalCell(value: string | undefined): string | undefined {
+  return value && value.length > 0 ? value : undefined;
+}
+
+/**
+ * Validates and parses CSV text into ImportOrderRow values.
+ *
+ * Throws one error that lists the first failing rows with their file row
+ * numbers, because the model (and the user) can fix a file from that message.
  */
 export function validateAndParseCsv(csvText: string): ImportOrderRow[] {
-  const rows = parseCsv(csvText);
-  if (rows.length === 0) {
-    throw new Error("CSV has no data rows");
-  }
-  if (rows.length > 500) {
-    throw new Error("CSV may have at most 500 data rows (got " + rows.length + ")");
+  const { headers, rows } = parseCsv(csvText);
+
+  if (headers.length === 0) {
+    throw new Error(
+      "The CSV needs a header row. Use: " + REQUIRED_COLUMNS.join(",") + ",orderDate,notes",
+    );
   }
 
-  const result: ImportOrderRow[] = [];
+  const missing = REQUIRED_COLUMNS.filter(
+    (column) => !headers.some((header) => header.toLowerCase() === column.toLowerCase()),
+  );
+  if (missing.length > 0) {
+    throw new Error(
+      `The CSV header is missing ${missing.join(", ")}. ` +
+        `Use: ${REQUIRED_COLUMNS.join(",")},orderDate,notes`,
+    );
+  }
+
+  if (rows.length === 0) {
+    throw new Error("The CSV has a header row but no order rows.");
+  }
+  if (rows.length > MAX_IMPORT_ROWS) {
+    throw new Error(
+      `The CSV has ${rows.length} rows; the limit is ${MAX_IMPORT_ROWS} per upload. Send it in smaller files.`,
+    );
+  }
+
+  const parsedRows: ImportOrderRow[] = [];
   const errors: string[] = [];
 
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i];
-    const rowNum = i + 2; // +1 for header, +1 for 1-indexed
+  rows.forEach((row, index) => {
+    // +2 turns a 0-based data index into the 1-based line number in the file:
+    // one for the header and one because line numbers start at 1.
+    const fileRow = index + 2;
+    const candidate = {
+      customerId: getCsvField(row, "customerId") ?? "",
+      productId: getCsvField(row, "productId") ?? "",
+      quantity: getCsvField(row, "quantity") ?? "",
+      orderDate: optionalCell(getCsvField(row, "orderDate")),
+      notes: optionalCell(getCsvField(row, "notes")),
+    };
 
-    const customerId = String(row.customerId ?? "").trim();
-    const productId = String(row.productId ?? "").trim();
-    const quantityStr = String(row.quantity ?? "").trim();
-    const orderDate = row.orderDate ? String(row.orderDate).trim() : undefined;
-    const notes = row.notes ? String(row.notes).trim() : undefined;
-
-    if (!customerId) {
-      errors.push(`Row ${rowNum}: missing customerId`);
-    } else if (!/^\d+$/.test(customerId)) {
-      errors.push(`Row ${rowNum}: customerId must be numeric (got "${customerId}")`);
-    }
-
-    if (!productId) {
-      errors.push(`Row ${rowNum}: missing productId`);
-    } else if (!/^\d+$/.test(productId)) {
-      errors.push(`Row ${rowNum}: productId must be numeric (got "${productId}")`);
-    }
-
-    if (!quantityStr) {
-      errors.push(`Row ${rowNum}: missing quantity`);
-    } else {
-      const qty = Number(quantityStr);
-      if (!Number.isInteger(qty) || qty < 1 || qty > 10_000) {
-        errors.push(`Row ${rowNum}: quantity must be an integer from 1 to 10000 (got "${quantityStr}")`);
+    const result = csvOrderRowSchema.safeParse(candidate);
+    if (!result.success) {
+      for (const issue of result.error.issues) {
+        const column = issue.path.join(".");
+        errors.push(`Row ${fileRow}: ${column ? column + " " : ""}${issue.message}`);
       }
+      return;
     }
 
-    if (orderDate) {
-      const d = new Date(orderDate);
-      if (isNaN(d.getTime())) {
-        errors.push(`Row ${rowNum}: orderDate must be valid ISO 8601 (got "${orderDate}")`);
-      }
-    }
-
-    if (notes && notes.length > 500) {
-      errors.push(`Row ${rowNum}: notes too long (max 500 chars)`);
-    }
-
-    if (errors.length === 0 || errors[errors.length - 1].startsWith(`Row ${rowNum}:`)) {
-      // Only add to result if no errors for this row (or we haven't added errors for this row yet)
-      if (errors.length === 0 || !errors.some(e => e.startsWith(`Row ${rowNum}:`))) {
-        result.push({
-          customerId,
-          productId,
-          quantity: Number(quantityStr),
-          orderDate,
-          notes,
-        });
-      }
-    }
-  }
+    parsedRows.push({ ...result.data, rowIndex: index + 1 });
+  });
 
   if (errors.length > 0) {
-    throw new Error("CSV validation failed:\n" + errors.join("\n"));
+    const shown = errors.slice(0, 20).join("\n");
+    const rest = errors.length > 20 ? `\n…and ${errors.length - 20} more problem(s)` : "";
+    throw new Error(`The CSV has invalid rows:\n${shown}${rest}`);
   }
 
-  return result;
+  return parsedRows;
 }
 
 /**
@@ -155,7 +203,39 @@ export function chunkArray<T>(array: T[], size: number): T[][] {
 }
 
 /**
+ * Groups queue messages so each sendBatch call stays inside Cloudflare's
+ * limits: at most 100 messages and roughly 256 KB in total. A 5,000-row import
+ * is 100 messages, whose JSON can pass 256 KB, so a count-only split is not
+ * enough.
+ */
+export function chunkQueueMessages<T>(messages: { body: T }[]): { body: T }[][] {
+  const groups: { body: T }[][] = [];
+  let current: { body: T }[] = [];
+  let bytes = 0;
+
+  for (const message of messages) {
+    const size = JSON.stringify(message.body).length + 128;
+    const full =
+      current.length >= MAX_MESSAGES_PER_SEND ||
+      (current.length > 0 && bytes + size > MAX_SEND_BATCH_BYTES);
+    if (full) {
+      groups.push(current);
+      current = [];
+      bytes = 0;
+    }
+    current.push(message);
+    bytes += size;
+  }
+
+  if (current.length > 0) groups.push(current);
+  return groups;
+}
+
+/**
  * Queue message body for order import batches.
+ *
+ * The first four fields are the tenant envelope: the consumer trusts the
+ * company from the verified token that started the import, never from the CSV.
  */
 export interface ImportBatchMessage {
   orgId: string;
@@ -177,7 +257,8 @@ export interface BatchProcessResult {
 }
 
 /**
- * Creates the import record in the database.
+ * Creates the import record in the database. The company comes from the
+ * verified context, and RLS checks it again on insert.
  */
 export async function createImportRecord(
   exec: QueryExecutor,
@@ -193,71 +274,128 @@ export async function createImportRecord(
      RETURNING id`,
     [orgId, userId, requestId, filename, totalRows],
   );
-  return result[0].id as string;
+  return String(result[0].id);
 }
 
 /**
- * Updates import status to processing.
- */
-export async function markImportProcessing(
-  exec: QueryExecutor,
-  importId: string,
-): Promise<void> {
-  await exec(
-    `UPDATE public.imports SET status = 'processing', updated_at = NOW() WHERE id = $1`,
-    [importId],
-  );
-}
-
-/**
- * Increments import counters atomically.
- */
-export async function incrementImportCounters(
-  exec: QueryExecutor,
-  importId: string,
-  succeeded: number,
-  failed: number,
-): Promise<void> {
-  await exec(
-    `UPDATE public.imports
-     SET rows_processed = rows_processed + $2,
-         rows_succeeded = rows_succeeded + $2 - $3,
-         rows_failed = rows_failed + $3,
-         updated_at = NOW()
-     WHERE id = $1`,
-    [importId, succeeded + failed, failed],
-  );
-}
-
-/**
- * Marks import as completed.
- */
-export async function markImportCompleted(
-  exec: QueryExecutor,
-  importId: string,
-): Promise<void> {
-  await exec(
-    `UPDATE public.imports SET status = 'completed', updated_at = NOW() WHERE id = $1`,
-    [importId],
-  );
-}
-
-/**
- * Marks import as failed with error.
+ * Marks the import as failed with a reason the user and the model can read.
+ * `permanent` is false for a failure the queue will retry; the row stays in its
+ * current status and only records the error.
  */
 export async function markImportFailed(
   exec: QueryExecutor,
   importId: string,
-  error: string,
+  reason: string,
+  permanent = true,
 ): Promise<void> {
   await exec(
-    `UPDATE public.imports SET status = 'failed', last_error = $2, updated_at = NOW() WHERE id = $1`,
-    [importId, error.slice(0, 500)],
+    `UPDATE public.imports
+     SET last_error = $2,
+         status = CASE WHEN $3 THEN 'failed' ELSE status END,
+         updated_at = NOW()
+     WHERE id = $1`,
+    [importId, reason.slice(0, 500), permanent],
   );
 }
 
 /**
- * Gets import status by ID.
+ * Adds one batch's counts to the import row.
+ *
+ * This runs inside the same transaction as the batch's rows and its
+ * `import_batches` claim, so a redelivered batch never reaches it twice.
+ */
+export async function applyBatchProgress(
+  exec: QueryExecutor,
+  importId: string,
+  result: BatchProcessResult,
+): Promise<void> {
+  const lastError =
+    result.errors.length > 0
+      ? result.errors.slice(0, 5).join("; ").slice(0, 500)
+      : null;
+
+  await exec(
+    `UPDATE public.imports
+     SET rows_processed = rows_processed + $2,
+         rows_succeeded = rows_succeeded + $3,
+         rows_failed = rows_failed + $4,
+         last_error = COALESCE($5, last_error),
+         updated_at = NOW()
+     WHERE id = $1`,
+    [importId, result.succeeded + result.failed, result.succeeded, result.failed, lastError],
+  );
+}
+
+/**
+ * Completes the import once every row has been counted.
+ *
+ * Completion is decided by the counters, not by "the highest-numbered batch
+ * finished": batches are delivered in any order, so the last one to run is not
+ * always the last one in the file.
+ */
+export async function finishImportIfComplete(
+  exec: QueryExecutor,
+  importId: string,
+): Promise<void> {
+  await exec(
+    `UPDATE public.imports
+     SET status = CASE WHEN rows_failed > 0 THEN 'failed' ELSE 'completed' END,
+         last_error = CASE
+           WHEN rows_failed > 0
+             THEN COALESCE(last_error, rows_failed || ' row(s) failed during the import')
+           ELSE last_error
+         END,
+         updated_at = NOW()
+     WHERE id = $1
+       AND status NOT IN ('completed', 'failed')
+       AND rows_processed >= total_rows`,
+    [importId],
+  );
+}
+
+/** Turns a database timestamp into an ISO string for the tool's JSON output. */
+function toIsoString(value: unknown): string {
+  if (value instanceof Date) return value.toISOString();
+  return String(value);
+}
+
+/**
+ * Calculates the percentage the model reports. A running import shows at most
+ * 99 percent, so it never looks finished before every batch is counted.
+ */
+export function importProgressPercent(
+  status: GetImportStatusOutput["status"],
+  totalRows: number,
+  rowsProcessed: number,
+): number {
+  if (status === "completed") return 100;
+  if (totalRows <= 0) return 0;
+  return Math.min(99, Math.floor((rowsProcessed / totalRows) * 100));
+}
+
+function mapImportRow(row: Record<string, unknown>): GetImportStatusOutput {
+  const status = row.status as GetImportStatusOutput["status"];
+  const totalRows = Number(row.total_rows);
+  const rowsProcessed = Number(row.rows_processed);
+  return {
+    id: String(row.id),
+    filename: (row.filename as string | null) ?? null,
+    totalRows,
+    rowsProcessed,
+    rowsSucceeded: Number(row.rows_succeeded),
+    rowsFailed: Number(row.rows_failed),
+    progressPercent: importProgressPercent(status, totalRows, rowsProcessed),
+    status,
+    lastError: (row.last_error as string | null) ?? null,
+    createdAt: toIsoString(row.created_at),
+    updatedAt: toIsoString(row.updated_at),
+  };
+}
+
+/**
+ * Gets import status by ID. The query runs inside the tenant transaction, and
+ * RLS hides another company's row, so a wrong ID looks exactly like a missing
+ * one.
  */
 export async function getImportStatus(
   exec: QueryExecutor,
@@ -270,19 +408,7 @@ export async function getImportStatus(
     [importId],
   );
   if (result.length === 0) return null;
-  const row = result[0];
-  return {
-    id: row.id as string,
-    filename: row.filename as string | null,
-    totalRows: Number(row.total_rows),
-    rowsProcessed: Number(row.rows_processed),
-    rowsSucceeded: Number(row.rows_succeeded),
-    rowsFailed: Number(row.rows_failed),
-    status: row.status as "pending" | "processing" | "completed" | "failed",
-    lastError: row.last_error as string | null,
-    createdAt: row.created_at as string,
-    updatedAt: row.updated_at as string,
-  };
+  return mapImportRow(result[0]);
 }
 
 /**
@@ -308,99 +434,116 @@ export async function listImports(
     [orgId, limit, offset],
   );
 
-  const imports: GetImportStatusOutput[] = result.map((row) => ({
-    id: row.id as string,
-    filename: row.filename as string | null,
-    totalRows: Number(row.total_rows),
-    rowsProcessed: Number(row.rows_processed),
-    rowsSucceeded: Number(row.rows_succeeded),
-    rowsFailed: Number(row.rows_failed),
-    status: row.status as "pending" | "processing" | "completed" | "failed",
-    lastError: row.last_error as string | null,
-    createdAt: row.created_at as string,
-    updatedAt: row.updated_at as string,
-  }));
-
-  return { imports, total };
+  return { imports: result.map(mapImportRow), total };
 }
 
 /**
+ * A problem with one CSV row's data (an unknown customer, an inactive product).
+ * It fails only that row. Any other error is a batch-level failure and is
+ * allowed to abort the transaction so the queue retries the whole batch.
+ */
+class RowValidationError extends Error {}
+
+/**
  * Processes one batch of order rows.
- * Validates each row against the database (customer/product exist, price available),
- * then inserts orders transactionally.
- * Idempotent: uses (org_id, request_id) unique index on imports table + order idempotency keys.
+ *
+ * Every row becomes one confirmed order with one line item. The order's
+ * `idempotency_key` is `<importId>:<rowIndex>`, backed by the unique index from
+ * step 11, so at-least-once delivery cannot create a second order for a row. If
+ * an earlier attempt saved the order but stopped before its line item, the
+ * retry adds the missing line instead of skipping the row.
+ *
+ * A bad row fails only that row. An infrastructure error (a lost connection, a
+ * constraint failure) is rethrown so the queue retries the batch and, after
+ * max_retries, moves it to the dead-letter queue for review.
  */
 export async function processImportBatch(
   exec: QueryExecutor,
   orgId: string,
   userId: string,
-  requestId: string,
   importId: string,
-  batch: ImportOrderRow[],
+  rows: ImportOrderRow[],
 ): Promise<BatchProcessResult> {
   const errors: string[] = [];
   let succeeded = 0;
   let failed = 0;
 
-  for (let i = 0; i < batch.length; i++) {
-    const row = batch[i];
+  for (const row of rows) {
     try {
-      // Validate customer exists and belongs to org
-      const customerCheck = await exec(
-        `SELECT id FROM public.customer WHERE id = $1 AND org_id = $2`,
-        [row.customerId, orgId],
+      const customer = await exec(
+        `SELECT id FROM public.customer WHERE org_id = $1 AND id = $2::bigint`,
+        [orgId, row.customerId],
       );
-      if (customerCheck.length === 0) {
-        throw new Error(`Customer ${row.customerId} not found in your company`);
+      if (customer.length === 0) {
+        throw new RowValidationError(`Customer ${row.customerId} not found in your company`);
       }
 
-      // Validate product exists and get price
-      const productCheck = await exec(
-        `SELECT id, price FROM public.product WHERE id = $1 AND org_id = $2`,
-        [row.productId, orgId],
+      const product = await exec(
+        `SELECT unit_price, is_active FROM public.product WHERE org_id = $1 AND id = $2::bigint`,
+        [orgId, row.productId],
       );
-      if (productCheck.length === 0) {
-        throw new Error(`Product ${row.productId} not found in your company`);
+      if (product.length === 0) {
+        throw new RowValidationError(`Product ${row.productId} not found in your company`);
       }
-      const price = Number(productCheck[0].price);
+      if (product[0].is_active !== true) {
+        throw new RowValidationError(`Product ${row.productId} is not active`);
+      }
 
-      // Insert order with idempotency key based on importId + batchIndex + rowIndex
-      const idempotencyKey = `${importId}:${i}`;
-      const orderDate = row.orderDate ? new Date(row.orderDate) : new Date();
+      const unitPrice = String(product[0].unit_price);
+      const total = formatCents(priceToCents(unitPrice) * BigInt(row.quantity));
+      const idempotencyKey = `${importId}:${row.rowIndex}`;
+      const orderedAt = row.orderDate ? new Date(row.orderDate) : new Date();
 
-      await exec(
-        `INSERT INTO public."order" (org_id, customer_id, sales_rep_id, status, order_date, total_amount, currency, idempotency_key)
-         VALUES ($1, $2, $3, 'confirmed', $4, $5, 'USD', $6)
-         ON CONFLICT (org_id, idempotency_key) DO NOTHING
+      const inserted = await exec(
+        `INSERT INTO public."order"
+           (org_id, customer_id, user_id, status, total_amount, currency, ordered_at, idempotency_key)
+         VALUES ($1, $2::bigint, $3, 'confirmed', $4::numeric, 'USD', $5, $6)
+         ON CONFLICT (org_id, idempotency_key) WHERE idempotency_key IS NOT NULL
+         DO NOTHING
          RETURNING id`,
-        [orgId, row.customerId, userId, orderDate, price * row.quantity, idempotencyKey],
+        [orgId, row.customerId, userId, total, orderedAt, idempotencyKey],
       );
 
-      // Get the order ID (either newly inserted or existing from conflict)
-      const orderResult = await exec(
-        `SELECT id FROM public."order" WHERE org_id = $1 AND idempotency_key = $2`,
-        [orgId, idempotencyKey],
-      );
-      const orderId = orderResult[0]?.id;
-      if (!orderId) {
-        throw new Error("Order insert failed (no ID returned)");
+      let orderId: string;
+      if (inserted.length > 0) {
+        orderId = String(inserted[0].id);
+      } else {
+        // The order already exists (a retry, or a simultaneous redelivery).
+        const existing = await exec(
+          `SELECT id FROM public."order" WHERE org_id = $1 AND idempotency_key = $2`,
+          [orgId, idempotencyKey],
+        );
+        if (existing.length === 0) {
+          throw new Error("The order could not be saved");
+        }
+        orderId = String(existing[0].id);
       }
 
-      // Insert order item
-      await exec(
-        `INSERT INTO public.order_item (order_id, product_id, quantity, unit_price)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT (order_id, product_id) DO UPDATE SET
-           quantity = EXCLUDED.quantity,
-           unit_price = EXCLUDED.unit_price`,
-        [orderId, row.productId, row.quantity, price],
+      const existingLine = await exec(
+        `SELECT id FROM public.order_item
+         WHERE org_id = $1 AND order_id = $2::bigint AND product_id = $3::bigint
+         LIMIT 1`,
+        [orgId, orderId, row.productId],
       );
+      if (existingLine.length === 0) {
+        await exec(
+          `INSERT INTO public.order_item (org_id, order_id, product_id, quantity, unit_price)
+           VALUES ($1, $2::bigint, $3::bigint, $4, $5::numeric)`,
+          [orgId, orderId, row.productId, row.quantity, unitPrice],
+        );
+      }
 
       succeeded++;
     } catch (error) {
+      // Anything that is not a row-data problem is a batch-level failure: let
+      // it leave the transaction so the queue retries, then sends the batch to
+      // the dead-letter queue after max_retries.
+      if (!(error instanceof RowValidationError)) {
+        throw error;
+      }
       failed++;
-      const msg = error instanceof Error ? error.message : String(error);
-      errors.push(`Row ${i + 1}: ${msg}`);
+      const message = error instanceof Error ? error.message : String(error);
+      errors.push(`Row ${row.rowIndex}: ${message}`);
     }
   }
 

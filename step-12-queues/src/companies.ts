@@ -23,8 +23,13 @@ export interface NewUser {
  * fresh company. A user who already has a pending invitation is skipped,
  * because they are joining an existing company rather than starting one.
  *
- * The company and membership IDs are derived from the user, so two concurrent
- * sign-up attempts converge on one tenant instead of creating two.
+ * The account is identified by its email address, which the user table keeps
+ * unique, so one email means one user row and one company. The company ID is
+ * derived from that user's unique ID and never from the email, name or any
+ * other field a person can repeat: two people may both be called "Afsheen" and
+ * still get separate companies, because each signed up with a different email
+ * and so has a different user ID. The derived ID also means two concurrent
+ * sign-up attempts for the same user converge on one tenant instead of two.
  */
 export async function createPersonalCompanyForUser(
   db: Db,
@@ -39,13 +44,20 @@ export async function createPersonalCompanyForUser(
   });
   if (pendingInvitation) return;
 
+  // Label the company with the part of the email before the "@", so
+  // afsheen1@gmail.com and afsheen2@gmail.com do not both appear as
+  // "Afsheen's company". The label is only for humans: the ID below is what
+  // keeps the two companies apart.
+  const emailLabel = userRow.email.split("@")[0]?.trim() ?? "";
+  const label = emailLabel || userRow.name.trim() || userRow.email;
+
   const slug = `company-${userRow.id}`;
 
   await db
     .insert(organization)
     .values({
       id: slug,
-      name: `${userRow.name || userRow.email}'s company`,
+      name: `${label}'s company`,
       slug,
       createdAt: new Date(),
     })

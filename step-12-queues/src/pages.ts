@@ -179,6 +179,7 @@ export function companyPickerPage(
   companies: CompanyChoice[],
   activeOrgId: string,
   error?: string,
+  notice?: string,
 ): string {
   const choices = companies
     .map(
@@ -196,10 +197,35 @@ export function companyPickerPage(
     `<h1>Choose a company</h1>
   <p class="muted">The company you choose is the one your AI app will act for. Reconnect from Claude or ChatGPT after saving.</p>
   ${error ? `<p class="error">${escapeHtml(error)}</p>` : ""}
+  ${notice ? `<p class="success" style="color: #065f00;">${escapeHtml(notice)}</p>` : ""}
   <form method="post" action="/choose-company">
     ${choices}
     <button type="submit">Use this company</button>
-  </form>`,
+  </form>
+  <p class="muted"><a href="/create-company">Create another company</a></p>`,
+  );
+}
+
+/**
+ * Renders the form that creates a new company.
+ *
+ * Creating a company is not the same as choosing one: it only adds a company
+ * and makes the signed-in user its owner. The company the user is working in
+ * stays active until they choose the new one on the picker page, so a live
+ * connection never silently changes tenants.
+ */
+export function createCompanyPage(error?: string): string {
+  return layout(
+    "Create a company — Stockroom",
+    `<h1>Create a company</h1>
+  <p class="muted">A new company starts empty and is separate from every other company: its own data, its own members. You become its admin.</p>
+  ${error ? `<p class="error">${escapeHtml(error)}</p>` : ""}
+  <form method="post" action="/create-company">
+    <label for="name">Company name</label>
+    <input id="name" name="name" type="text" maxlength="64" autocomplete="organization" required />
+    <button type="submit">Create company</button>
+  </form>
+  <p class="muted">The company you are working in now is not changed. After creating one, <a href="/choose-company">choose it</a>, then reconnect from Claude or ChatGPT so your next token speaks for it.</p>`,
   );
 }
 

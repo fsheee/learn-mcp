@@ -6,18 +6,21 @@ import { html, sameOrigin } from "./http";
 import {
   acceptInvitationPage,
   companyPickerPage,
+  createCompanyPage,
   errorPage,
   noticePage,
   type CompanyChoice,
 } from "./pages";
 
 /**
- * The two pages a person opens in a browser rather than in an AI client.
+ * The pages a person opens in a browser rather than in an AI client.
  *
- * `/choose-company` changes which company the next connection speaks for, and
+ * `/choose-company` changes which company the next connection speaks for,
+ * `/create-company` adds a company and makes the signed-in user its owner, and
  * `/accept-invitation` accepts an invitation after checking that the signed-in
- * user's email is the invited one. Both act on the browser session cookie, not
- * on the connector's OAuth token, which is why they live outside `/mcp`.
+ * user's email is the invited one. All of them act on the browser session
+ * cookie, not on the connector's OAuth token, which is why they live outside
+ * `/mcp`.
  */
 
 export async function handleChooseCompany(
@@ -42,10 +45,18 @@ export async function handleChooseCompany(
   const companies = await listMemberships(db, session.user.id);
 
   if (request.method === "GET") {
+    // The create-company page redirects here with ?created=1. The text is
+    // fixed rather than read from the query string, so a crafted link cannot
+    // put its own words on the page.
+    const created = new URL(request.url).searchParams.get("created") === "1";
     return html(
       companyPickerPage(
         companies,
         session.session.activeOrganizationId ?? "",
+        undefined,
+        created
+          ? "Company created. Choose it below, then reconnect from Claude or ChatGPT."
+          : undefined,
       ),
     );
   }
@@ -84,6 +95,106 @@ export async function handleChooseCompany(
       "Choose another company",
     ),
   );
+}
+
+/**
+ * GET shows the form; POST creates a company for the signed-in user.
+ *
+ * Creation goes through Better Auth's organization plugin (`createOrganization`)
+ * rather than writing rows directly, so the company, its membership row and the
+ * creator's owner role are written the same way the plugin writes them
+ * everywhere else. The creator becomes the company's `owner`, which this server
+ * treats as an admin (`toCompanyRole`).
+ *
+ * Nothing about the existing companies changes: no row is updated or deleted,
+ * and the session keeps the company it was working in, because
+ * `keepCurrentActiveOrganization` is passed. Otherwise the plugin would make the
+ * new company active and a live connection would silently move to another
+ * tenant. The user chooses the new company explicitly on `/choose-company`.
+ */
+export async function handleCreateCompany(
+  request: Request,
+  auth: Auth,
+  env: Env,
+): Promise<Response> {
+  const session = await auth.api.getSession({ headers: request.headers });
+  if (!session) {
+    return html(
+      noticePage(
+        "Sign in first",
+        "Open the sign-in page, then return to this page to create a company.",
+        new URL("/sign-in", env.BETTER_AUTH_URL).toString(),
+        "Sign in",
+      ),
+      401,
+    );
+  }
+
+  if (request.method === "GET") {
+    return html(createCompanyPage());
+  }
+
+  if (request.method !== "POST") {
+    return new Response("Method not allowed", { status: 405 });
+  }
+
+  if (!sameOrigin(request)) {
+    return html(errorPage("This form must be submitted from this site."), 403);
+  }
+
+  const form = await request.formData();
+  // Collapse runs of whitespace so "Stockroom  Company B" and "Stockroom
+  // Company B" do not become two look-alike companies on the picker.
+  const name = String(form.get("name") ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (name.length === 0 || name.length > 64) {
+    return html(
+      createCompanyPage("Enter a company name of 1 to 64 characters."),
+      400,
+    );
+  }
+
+  try {
+    await auth.api.createOrganization({
+      body: {
+        name,
+        slug: companySlug(name),
+        // Keep the company this session is acting for. Choosing the new one is
+        // a separate, explicit step on /choose-company.
+        keepCurrentActiveOrganization: true,
+      },
+      headers: request.headers,
+    });
+  } catch (error) {
+    return html(
+      createCompanyPage(errorMessage(error, "The company could not be created.")),
+      400,
+    );
+  }
+
+  // 303 turns the form POST into a GET of the picker, so a refresh does not
+  // create the company a second time.
+  return Response.redirect(
+    new URL("/choose-company?created=1", env.BETTER_AUTH_URL).toString(),
+    303,
+  );
+}
+
+/**
+ * Builds a slug for a new company. The name is human-readable and may repeat,
+ * but the slug must be unique (Better Auth enforces it), so a short random
+ * suffix is appended.
+ */
+function companySlug(name: string): string {
+  const base = name
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40);
+  const suffix = crypto.randomUUID().replace(/-/g, "").slice(0, 8);
+  return `${base || "company"}-${suffix}`;
 }
 
 export async function handleAcceptInvitation(

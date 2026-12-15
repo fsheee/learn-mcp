@@ -1,7 +1,7 @@
 {
 	"name": "learn-mcp-step-12",
 	"main": "src/index.ts",
-	"compatibility_date": "2026-12-12",
+	"compatibility_date": "2026-12-15",
 	"kv_namespaces": [
 		{
 			"binding": "SETTINGS_KV",
@@ -66,7 +66,14 @@
 		"consumers": [
 			{
 				"queue": "learn-mcp-step-12-order-imports",
+				// One batch is 50 rows: small enough to finish well inside the
+				// Worker's time limit. `max_batch_timeout` is in seconds: wait
+				// at most 5 seconds to fill a batch so the last few rows of an
+				// import are not held back.
 				"max_batch_size": 50,
+				"max_batch_timeout": 5,
+				// After three retries a failing batch moves to the dead-letter
+				// queue for manual review instead of blocking the import.
 				"max_retries": 3,
 				"dead_letter_queue": "learn-mcp-step-12-order-imports-dlq"
 			}

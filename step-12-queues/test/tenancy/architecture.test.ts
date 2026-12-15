@@ -52,6 +52,9 @@ const businessTools = [
   "get_sales_summary",
   "create_order",
   "compare_designs",
+  "bulk_import_orders",
+  "get_import_status",
+  "list_imports",
 ] as const;
 
 describe("business tools use the tenant router", () => {
@@ -130,6 +133,7 @@ describe("per-user state tools use the verified object", () => {
 describe("write tools take a slot in the per-user limit", () => {
   for (const toolName of [
     "create_order",
+    "bulk_import_orders",
     "update_company_settings",
     "update_company_playbook",
     "invite_member",

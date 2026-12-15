@@ -8,11 +8,11 @@
 
 import {
   initPool,
-  getPool,
   query,
   transaction,
   closePool,
   closePools,
+  isDatabaseUnavailable,
   type QueryResult,
 } from './pool';
 import {
@@ -33,4 +33,4 @@ export function initDb(env: DatabaseBindings): void {
 }
 
 // Re-export pool functions for new code
-export { getPool, query, transaction, closePool, closePools, type QueryResult };
+export { query, transaction, closePool, closePools, isDatabaseUnavailable, type QueryResult };
