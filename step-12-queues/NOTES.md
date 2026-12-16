@@ -8,7 +8,6 @@ LIVE MCP URL: https://learn-mcp-step-12.fsheekhi.workers.dev/mcp
 | Worker URL | https://learn-mcp-step-12.fsheekhi.workers.dev |
 | MCP URL | https://learn-mcp-step-12.fsheekhi.workers.dev/mcp |
 | Deploy version ID | `8952be57-b24d-40ac-910f-cd861cff2f3c` |
-| Deployed | 15 December 2026, 08:47 UTC |
 
 - **Logs:** `npx wrangler tail learn-mcp-step-12`
 - **Bindings:** `ORDER_IMPORT_QUEUE` (Queues producer and consumer), `USER_STATE` (Durable Object), `SETTINGS_KV` (KV), `AUTH_D1` (D1), `HYPERDRIVE`, `HYPERDRIVE_ENTERPRISE`, `AI`

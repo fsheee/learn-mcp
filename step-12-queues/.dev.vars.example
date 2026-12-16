@@ -7,7 +7,7 @@ WORKERS_AI_API_TOKEN=
 # Account ID for the Workers AI REST API used by the local embedding scripts.
 CLOUDFLARE_ACCOUNT_ID=
 # Existing Better Auth organization IDs used for the two demo companies.
-COMPANY_A_ORG_ID=
-COMPANY_B_ORG_ID=
+COMPANY_A_ORG_ID=put ur
+COMPANY_B_ORG_ID=put ur 
 # Shared by the Worker tools and the retrieval evaluation script.
 RETRIEVAL_SIMILARITY_THRESHOLD=0.35
