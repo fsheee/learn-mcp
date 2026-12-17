@@ -1,7 +1,7 @@
 {
 	"name": "learn-mcp-step-13",
 	"main": "src/index.ts",
-	"compatibility_date": "2026-12-15",
+	"compatibility_date": "2026-12-17",
 	"kv_namespaces": [
 		{
 			"binding": "SETTINGS_KV",
@@ -48,13 +48,7 @@
 			// D1's auth migrations live in their own folder; migrations/ holds the
 			// Neon Postgres files, which are not SQLite.
 			"migrations_dir": "migrations/d1"
-		},
-		{
-			"binding": "learn_mcp_step_13_auth",
-			"database_name": "learn-mcp-step-13-auth",
-			"database_id": "f6eae833-ffa7-4f07-afb5-ff2a2a5b6937",
-			"remote": true
-		},
+		}
 	],
 	"queues": {
 		"producers": [
@@ -80,7 +74,7 @@
 		]
 	},
 	"vars": {
-		"BETTER_AUTH_URL": "https://learn-mcp-step-13.<your-workers-subdomain>.workers.dev",
+		"BETTER_AUTH_URL": "https://learn-mcp-step-13.fsheekhi.workers.dev",
 		"RETRIEVAL_SIMILARITY_THRESHOLD": "0.75",
 		"RESEND_FROM_EMAIL": "Stockroom <noreply@your-verified-domain.example>",
 		"REPORT_RETRY_TEST_MODE": "off",

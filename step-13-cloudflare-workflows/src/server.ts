@@ -1912,8 +1912,8 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
       outputSchema: approveSalesReportOutputSchema,
       annotations: {
         readOnlyHint: false,
-        destructiveHint: true,
-        idempotentHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
         openWorldHint: false,
       },
     },

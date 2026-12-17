@@ -1,5 +1,5 @@
 import { createDb } from "../db";
-import { forTenant } from "../db/forTenant";
+import { forTenant, type TenantRunner } from "../db/forTenant";
 import { and, eq } from "drizzle-orm";
 import { member } from "../db/schema";
 import { tenantEnvelope, type UserContext } from "../tenant";
@@ -25,6 +25,18 @@ export class SalesReportPermissionError extends Error {
     super(message);
     this.name = "SalesReportPermissionError";
   }
+}
+
+export function publishedReportSummary(
+  status: unknown,
+  summaryValue: unknown,
+): ReportSummary | null {
+  if (status !== "published" || summaryValue === null || summaryValue === undefined) {
+    return null;
+  }
+  const parsed =
+    typeof summaryValue === "string" ? JSON.parse(summaryValue) : summaryValue;
+  return reportSummarySchema.parse(parsed);
 }
 
 export async function startSalesReport(
@@ -98,9 +110,10 @@ export async function startSalesReport(
 export async function getSalesReportStatus(
   ctx: UserContext,
   input: unknown,
+  run: TenantRunner = forTenant,
 ) {
   const { runId } = getSalesReportStatusInputSchema.parse(input);
-  const rows = await forTenant(ctx, ({ query }) =>
+  const rows = await run(ctx, ({ query }) =>
     query(
       `SELECT id::text AS run_id,
               report_year,
@@ -126,8 +139,7 @@ export async function getSalesReportStatus(
       : typeof row.summary === "string"
         ? JSON.parse(row.summary)
         : row.summary;
-  const summary: ReportSummary | null =
-    summaryValue === null ? null : reportSummarySchema.parse(summaryValue);
+  const summary = publishedReportSummary(row.status, summaryValue);
 
   return {
     runId: String(row.run_id),
@@ -146,6 +158,7 @@ export async function approveSalesReport(
   env: ReportEnvironment,
   ctx: UserContext,
   input: unknown,
+  run: TenantRunner = forTenant,
 ): Promise<{ runId: string; alreadySent: boolean }> {
   const { runId } = approveSalesReportInputSchema.parse(input);
   if (ctx.role !== "admin") {
@@ -154,7 +167,7 @@ export async function approveSalesReport(
     );
   }
 
-  const reservation = await forTenant(ctx, async ({ query }) => {
+  const reservation = await run(ctx, async ({ query }) => {
     const rows = await query(
       `SELECT status, approver_user_id
        FROM public.reports
@@ -206,7 +219,7 @@ export async function approveSalesReport(
     });
   } catch (error) {
     try {
-      await forTenant(ctx, ({ query }) =>
+      await run(ctx, ({ query }) =>
         query(
           `UPDATE public.reports
            SET error_reason = 'Approval event delivery did not confirm.',

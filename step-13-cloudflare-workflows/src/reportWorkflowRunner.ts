@@ -6,7 +6,7 @@ import type {
 } from "cloudflare:workers";
 import { and, eq } from "drizzle-orm";
 import { createDb } from "./db";
-import { forTenant } from "./db/forTenant";
+import { forTenant, type TenantRunner } from "./db/forTenant";
 import { member } from "./db/schema";
 import { initDb } from "./db/client";
 import { readTenantTier } from "./db/tenantRegistry";
@@ -414,22 +414,53 @@ async function saveFinalTotals(
   return true;
 }
 
-async function recordApprovalAndPublish(
+export interface PublishDependencies {
+  /** Runs tenant-scoped queries; tests pass an in-memory fake. */
+  runner?: TenantRunner;
+  /** Resolves the company's isolation tier; tests pass a fake. */
+  loadTenantTier?: (orgId: string) => Promise<TenantTier>;
+  /** Reads a user's current role in a company from the auth database. */
+  loadMemberRole?: (orgId: string, userId: string) => Promise<string | null>;
+}
+
+function createMemberRoleLoader(
+  env: Env,
+): (orgId: string, userId: string) => Promise<string | null> {
+  const db = createDb(env.AUTH_D1);
+  return async (orgId, userId) => {
+    const rows = await db
+      .select({ role: member.role })
+      .from(member)
+      .where(
+        and(
+          eq(member.organizationId, orgId),
+          eq(member.userId, userId),
+        ),
+      )
+      .limit(1);
+    return rows[0]?.role ?? null;
+  };
+}
+
+export async function recordApprovalAndPublish(
   env: Env,
   params: ReturnType<typeof salesReportParamsSchema.parse>,
   approverUserId: string,
+  dependencies: PublishDependencies = {},
 ): Promise<void> {
-  const db = createDb(env.AUTH_D1);
-  const storedReport = await forTenant(
-    await databaseContext(env, params.orgId),
-    ({ query }) =>
-      query(
-        `SELECT status, approver_user_id
-         FROM public.reports
-         WHERE org_id = $1 AND id = $2
-         LIMIT 1`,
-        [params.orgId, params.runId],
-      ),
+  const run = dependencies.runner ?? forTenant;
+  const tenant = {
+    orgId: params.orgId,
+    tier: await (dependencies.loadTenantTier ?? readTenantTier)(params.orgId),
+  };
+  const storedReport = await run(tenant, ({ query }) =>
+    query(
+      `SELECT status, approver_user_id
+       FROM public.reports
+       WHERE org_id = $1 AND id = $2
+       LIMIT 1`,
+      [params.orgId, params.runId],
+    ),
   );
   const report = storedReport[0];
   if (!report) throw new Error("The report record no longer exists.");
@@ -450,35 +481,15 @@ async function recordApprovalAndPublish(
     );
   }
 
-  const [starterRows, approverRows] = await Promise.all([
-    db
-      .select({ role: member.role })
-      .from(member)
-      .where(
-        and(
-          eq(member.organizationId, params.orgId),
-          eq(member.userId, params.userId),
-        ),
-      )
-      .limit(1),
-    db
-      .select({ role: member.role })
-      .from(member)
-      .where(
-        and(
-          eq(member.organizationId, params.orgId),
-          eq(member.userId, approverUserId),
-        ),
-      )
-      .limit(1),
+  const loadMemberRole =
+    dependencies.loadMemberRole ?? createMemberRoleLoader(env);
+  const [starterRole, approverRole] = await Promise.all([
+    loadMemberRole(params.orgId, params.userId),
+    loadMemberRole(params.orgId, approverUserId),
   ]);
-  const refusal = publishRefusalReason(
-    starterRows[0]?.role ?? null,
-    approverRows[0]?.role ?? null,
-  );
-  const tenant = await databaseContext(env, params.orgId);
+  const refusal = publishRefusalReason(starterRole, approverRole);
   if (refusal) {
-    await forTenant(tenant, ({ query }) =>
+    await run(tenant, ({ query }) =>
       query(
         `UPDATE public.reports
          SET status = 'refused',
@@ -494,7 +505,7 @@ async function recordApprovalAndPublish(
     return;
   }
 
-  const published = await forTenant(tenant, ({ query }) =>
+  const published = await run(tenant, ({ query }) =>
     query(
       `UPDATE public.reports
        SET status = 'published',
@@ -513,7 +524,7 @@ async function recordApprovalAndPublish(
     ),
   );
   if (published.length === 0) {
-    const current = await forTenant(tenant, ({ query }) =>
+    const current = await run(tenant, ({ query }) =>
       query(
         `SELECT status
          FROM public.reports
@@ -545,6 +556,9 @@ export async function runSalesReportWorkflow(
   }
   const params = parsed.data;
   let currentStep = "initialize report";
+  // Tracked so the failure handler does not overwrite an approval timeout's
+  // more specific "expired" status with a generic "failed".
+  let expiryRecorded = false;
 
   try {
     const initialRole = await isCurrentMember(env, params.orgId, params.userId);
@@ -603,14 +617,15 @@ export async function runSalesReportWorkflow(
       );
     } catch (error) {
       await setReportState(env, params, {
-        status: "failed",
+        status: "expired",
         currentStep,
-        failedStep: currentStep,
+        failedStep: "wait for manager approval",
         errorReason:
           "The approval wait ended before an approval event was received. It may have timed out or the Workflow may have encountered an error.",
         nextAction:
           "Check the Cloudflare run details. If the approval timed out, start a new report and approve it within 24 hours.",
       });
+      expiryRecorded = true;
       throw error;
     }
 
@@ -640,23 +655,25 @@ export async function runSalesReportWorkflow(
       return { runId: params.runId };
     });
   } catch (error) {
-    try {
-      await setReportState(env, params, {
-        status: "failed",
-        currentStep,
-        failedStep: currentStep,
-        errorReason: publicFailureReason(currentStep),
-        nextAction:
-          "Review this run in Cloudflare. If the cause was temporary, start a new report; completed page data is protected against duplicate writes.",
-      });
-    } catch (recordError) {
-      console.error("Could not record sales report failure", {
-        name: recordError instanceof Error ? recordError.name : "UnknownError",
-      });
-      throw new Error(
-        "The sales report failed and its failure status could not be saved.",
-        { cause: error },
-      );
+    if (!expiryRecorded) {
+      try {
+        await setReportState(env, params, {
+          status: "failed",
+          currentStep,
+          failedStep: currentStep,
+          errorReason: publicFailureReason(currentStep),
+          nextAction:
+            "Review this run in Cloudflare. If the cause was temporary, start a new report; completed page data is protected against duplicate writes.",
+        });
+      } catch (recordError) {
+        console.error("Could not record sales report failure", {
+          name: recordError instanceof Error ? recordError.name : "UnknownError",
+        });
+        throw new Error(
+          "The sales report failed and its failure status could not be saved.",
+          { cause: error },
+        );
+      }
     }
     throw error;
   }
