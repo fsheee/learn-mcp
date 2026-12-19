@@ -1,0 +1,13 @@
+# Better Auth
+BETTER_AUTH_URL=https://learn-mcp-step-14.fsheekhi.workers.dev
+BETTER_AUTH_SECRET=replace-with-a-generated-secret
+
+# Neon (business database) — only migration scripts use this, from a git-ignored file
+DATABASE_URL=postgresql://user:password@endpoint.neon.tech/dbname?sslmode=require
+
+# Email
+RESEND_FROM_EMAIL=Stockroom <noreply@your-verified-domain.example>
+
+# Test modes (off by default)
+REPORT_RETRY_TEST_MODE=off
+REPORT_DEMOTION_TEST_MODE=off
