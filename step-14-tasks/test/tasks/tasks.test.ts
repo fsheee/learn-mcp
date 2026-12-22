@@ -1,7 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { getSalesReportStatus, startSalesReport } from "../../src/tools/salesReports";
 import { context } from "../tenancy/fakes";
-import type { Env } from "../../src/index";
 
 describe("Step 14 Tasks and Sales Report Workflows", () => {
   it("enforces tenant isolation and validates sales reports", async () => {

@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   asNumber,
   asString,
+  formatReportSummary,
   readChart,
   readCreatedOrder,
   readOrders,
+  readTaskStatus,
 } from "./contracts";
 
 describe("asString / asNumber", () => {
@@ -139,5 +141,29 @@ describe("readCreatedOrder", () => {
     // show_order_form opens the form and creates nothing.
     expect(readCreatedOrder({ mode: "create" })).toBeNull();
     expect(readCreatedOrder({})).toBeNull();
+  });
+});
+
+describe("readTaskStatus report summary", () => {
+  it("formats the object summary returned by tasks/get", () => {
+    const status = readTaskStatus({
+      taskId: "22222222-2222-4222-8222-222222222222",
+      status: "completed",
+      progress: 100,
+      summary: { orderCount: 12, totalSales: "150.00", monthsWithSales: 3 },
+    });
+
+    expect(status).toMatchObject({
+      id: "22222222-2222-4222-8222-222222222222",
+      status: "completed",
+      progress: 100,
+      summary: "Orders: 12\nTotal sales: 150.00\nMonths with sales: 3",
+    });
+  });
+
+  it("keeps a string summary and ignores a missing summary", () => {
+    expect(formatReportSummary("Ready to review")).toBe("Ready to review");
+    expect(formatReportSummary(null)).toBeUndefined();
+    expect(formatReportSummary({})).toBeUndefined();
   });
 });

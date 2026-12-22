@@ -11,3 +11,15 @@ RESEND_FROM_EMAIL=Stockroom <noreply@your-verified-domain.example>
 # Test modes (off by default)
 REPORT_RETRY_TEST_MODE=off
 REPORT_DEMOTION_TEST_MODE=off
+
+# Neon (business database) — only migration scripts use this, from a git-ignored file
+DATABASE_URL=postgresql://user:password@endpoint.neon.tech/dbname?sslmode=require
+
+# Email
+RESEND_FROM_EMAIL=Stockroom <noreply@your-verified-domain.example>
+
+# Enterprise Neon (enterprise tier)
+ENTERPRISE_DATABASE_URL=postgresql://user:password@endpoint.neon.tech/dbname?sslmode=require
+
+# Local dev override for enterprise Hyperdrive binding
+CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE_ENTERPRISE=postgresql://user:password@endpoint.neon.tech/dbname?sslmode=require

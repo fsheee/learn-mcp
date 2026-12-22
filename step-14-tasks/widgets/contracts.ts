@@ -134,6 +134,22 @@ export interface TaskStatus {
   estimatedYears?: number;
 }
 
+export function formatReportSummary(summary: unknown): string | undefined {
+  if (typeof summary === "string" && summary.trim() !== "") return summary;
+  const value = asRecord(summary);
+  if (!value) return undefined;
+  const hasReportFields =
+    typeof value.orderCount === "number" ||
+    typeof value.totalSales === "string" ||
+    typeof value.monthsWithSales === "number";
+  if (!hasReportFields) return undefined;
+  return [
+    `Orders: ${asNumber(value.orderCount)}`,
+    `Total sales: ${asString(value.totalSales, "0.00")}`,
+    `Months with sales: ${asNumber(value.monthsWithSales)}`,
+  ].join("\n");
+}
+
 export function readTaskStatus(data: WidgetData): TaskStatus | null {
   // Try taskId (legacy) or id
   const id = typeof data.id === "string" ? data.id : typeof data.taskId === "string" ? data.taskId : null;
@@ -143,7 +159,7 @@ export function readTaskStatus(data: WidgetData): TaskStatus | null {
     id,
     status: data.status as TaskStatus["status"],
     progress: asNumber(data.progress, 0),
-    summary: typeof data.summary === "string" ? data.summary : undefined,
+    summary: formatReportSummary(data.summary),
     needsConfirmation: typeof data.needsConfirmation === "boolean" ? data.needsConfirmation : undefined,
     estimatedYears: typeof data.estimatedYears === "number" ? data.estimatedYears : undefined,
   };

@@ -27,3 +27,6 @@ tmp-*
 
 # OS and editor clutter
 .DS_Store
+
+# Per-step secrets (never commit these; your fork is public)
+.secrets

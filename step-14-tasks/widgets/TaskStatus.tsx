@@ -58,7 +58,7 @@ function TaskStatusWidget() {
       // Call tasks/cancel via app.callServerTool or similar if supported,
       // or invoke server tool. Since it's MCP Tasks extension, we can try calling cancel.
       // But typically widgets invoke tools. Let's call tasks/cancel or cancel_sales_report.
-      await app.callServerTool("tasks/cancel", { taskId: task.id });
+      await app.callServerTool({ name: "tasks/cancel", arguments: { taskId: task.id } });
       setTask((prev) => (prev ? { ...prev, status: "cancelled" } : null));
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Failed to cancel task");
