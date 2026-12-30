@@ -5,7 +5,8 @@
 	"kv_namespaces": [
 		{
 			"binding": "SETTINGS_KV",
-			"id": "c6f1403b062649479371b721d86240eb"
+			// "id": "c6f1403b062649479371b721d86240eb"
+			   "id": "a9cb670d219d472f9712d913c5578f9a"
 		}
 	],
 	// One Durable Object per signed-in user holds the draft order and the
@@ -44,7 +45,8 @@
 		{
 			"binding": "AUTH_D1",
 			"database_name": "learn-mcp-step-13-auth",
-			"database_id": "f6eae833-ffa7-4f07-afb5-ff2a2a5b6937",
+			// "database_id": "f6eae833-ffa7-4f07-afb5-ff2a2a5b6937",
+			    "database_id": "8f955fd7-cfd7-47c1-a4d1-b8259f1fe8e4",
 			// D1's auth migrations live in their own folder; migrations/ holds the
 			// Neon Postgres files, which are not SQLite.
 			"migrations_dir": "migrations/d1"
