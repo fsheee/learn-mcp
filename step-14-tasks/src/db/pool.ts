@@ -78,10 +78,14 @@ async function withClient<T>(
 
   // A socket can fail after the query we awaited; without a listener that
   // becomes an unhandled error event, which would take down the whole request.
-  client.on("error", (error) => {
-    console.error(`[pg:${name}] connection error`, { name: error.name });
+client.on("error", (error) => {
+  console.error(`[pg:${name}] connection error`, {
+    name: error.name,
+    message: error instanceof Error ? error.message : String(error),
+    stack: error instanceof Error ? error.stack : undefined,
+    cause: error instanceof Error ? error.cause : undefined,
   });
-
+});
   try {
     await client.connect();
   } catch (error) {

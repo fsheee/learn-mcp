@@ -45,13 +45,14 @@ export async function startSalesReport(
   env: ReportEnvironment,
   ctx: UserContext,
   input: unknown,
+  run: TenantRunner = forTenant,
 ): Promise<{ runId: string; year: number; taskId: string; status: string; needsConfirmation: boolean; estimatedYears: number }> {
   const { year } = startSalesReportInputSchema.parse(input);
-  const maxRows = await forTenant(ctx, ({ query }) =>
+  const maxRows = await run(ctx, ({ query }) =>
     query(
       `SELECT COALESCE(MAX(id), 0)::text AS source_max_order_id
        FROM public."order"
-       WHERE org_id = $1 AND created_at <= NOW()`,
+       WHERE org_id = $1 AND ordered_at <= NOW()`,
       [ctx.orgId],
     ),
   );
@@ -64,7 +65,7 @@ export async function startSalesReport(
   const estimatedYears = parseInt(sourceMaxOrderId) / 1000; // rough estimate based on order volume
   const needsConfirmation = estimatedYears > 1;
 
-  await forTenant(ctx, ({ query }) =>
+  await run(ctx, ({ query }) =>
     query(
       `INSERT INTO public.reports (
          id, org_id, owner_user_id, request_id, report_year,

@@ -182,6 +182,8 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
   function logSafeFailure(toolName: string, error: unknown): void {
     console.error(`${toolName} failed`, {
       name: error instanceof Error ? error.name : "UnknownError",
+      message: error instanceof Error ? error.message : "UnknownError",
+      stack: error instanceof Error ? error.stack : undefined,
     });
   }
 
@@ -1824,7 +1826,7 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
     "start_sales_report",
     {
       description:
-        "Start a durable year-end sales report for a year. The report reads confirmed and shipped orders in pages, saves monthly, product and customer totals in Neon, and pauses for a company admin's approval before publication. Returns immediately with a task handle (taskId and runId); use tasks/get to check progress and tasks/cancel to cancel. For clients without Tasks support, use get_report_status.",
+        "Start a durable year-end sales report for a year. The report reads confirmed and shipped orders in pages, saves monthly, product and customer totals in Neon, and pauses for a company admin's approval before publication. Returns immediately with a task handle (taskId and runId); use tasks-get to check progress and tasks-cancel to cancel. For clients without Tasks support, use get_report_status.",
       inputSchema: startSalesReportInputSchema,
       outputSchema: startSalesReportTaskOutputSchema,
       annotations: {
@@ -1842,7 +1844,7 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
         const output = startSalesReportTaskOutputSchema.parse({
           ...result,
           status: "queued",
-          message: "The report run was queued. Check its status with tasks/get.",
+          message: "The report run was queued. Check its status with tasks-get.",
         });
         return {
           content: [{ type: "text", text: `${output.message}\nTask ID: ${output.taskId}\nRun ID: ${output.runId}` }],
@@ -1850,8 +1852,9 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
         };
       } catch (error) {
         logSafeFailure("start_sales_report", error);
+        const message = error instanceof Error ? error.message : "An unknown error occurred";
         return {
-          content: [{ type: "text", text: "The sales report could not be started. Please check the year and try again." }],
+          content: [{ type: "text", text: `The sales report could not be started. ${message}` }],
           structuredContent: { error: "start_sales_report_failed" },
           isError: true,
         };
@@ -1951,9 +1954,9 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
     },
   );
 
-  // --- Tool 30: tasks/get — reads task/Workflow status ---
+  // --- Tool 30: tasks-get — reads task/Workflow status ---
   server.registerTool(
-    "tasks/get",
+    "tasks-get",
     {
       description:
         "Check the status of a task/Workflow run started with start_sales_report. Returns the task state (working, input_required, completed, failed, cancelled), progress, error reason, and result data. The task ID is the same as the report run ID.",
@@ -2040,7 +2043,7 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
           structuredContent: { ...output, _ui: { resource: TASK_STATUS_URI } },
         };
       } catch (error) {
-        logSafeFailure("tasks/get", error);
+        logSafeFailure("tasks-get", error);
         return {
           content: [{ type: "text", text: "The task status could not be loaded. Please try again." }],
           structuredContent: { error: "tasks_get_failed" },
@@ -2050,9 +2053,9 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
     },
   );
 
-  // --- Tool 31: tasks/cancel — cancels a task/Workflow run ---
+  // --- Tool 31: tasks-cancel — cancels a task/Workflow run ---
   server.registerTool(
-    "tasks/cancel",
+    "tasks-cancel",
     {
       description:
         "Cancel a task/Workflow run started with start_sales_report. Only the original starter or an admin can cancel. The Workflow instance will be terminated and the report status updated to cancelled.",
@@ -2131,7 +2134,7 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
           },
         };
       } catch (error) {
-        logSafeFailure("tasks/cancel", error);
+        logSafeFailure("tasks-cancel", error);
         return {
           content: [{ type: "text", text: "The task could not be cancelled. Please try again." }],
           structuredContent: { error: "tasks_cancel_failed" },

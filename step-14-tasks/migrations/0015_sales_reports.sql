@@ -14,7 +14,8 @@ CREATE TABLE IF NOT EXISTS public.reports (
       'published',
       'refused',
       'failed',
-      'expired'
+      'expired',
+      'cancelled'
     )
   ),
   current_step TEXT NOT NULL,

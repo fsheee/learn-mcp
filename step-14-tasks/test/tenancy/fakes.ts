@@ -19,6 +19,7 @@ export interface FakeCompanyData {
   orderItems: Array<Record<string, unknown>>;
   customers: Array<Record<string, unknown>>;
   products: Array<Record<string, unknown>>;
+  reports: Array<Record<string, unknown>>;
 }
 
 const emptyCompany = (): FakeCompanyData => ({
@@ -27,6 +28,7 @@ const emptyCompany = (): FakeCompanyData => ({
   orderItems: [],
   customers: [],
   products: [],
+  reports: [],
 });
 
 export function createFakeTenantRunner(
@@ -120,6 +122,85 @@ export function createFakeTenantRunner(
       // checks against PostgreSQL itself.
       if (text.includes('FROM public."order"') && !text.includes("org_id")) {
         return company.orders;
+      }
+
+      if (
+        text.includes('FROM public."order"') &&
+        text.includes("MAX(id)") &&
+        text.includes("org_id = $1")
+      ) {
+        const maxId =
+          company.orders
+            .map((order) => Number(order.id))
+            .filter((n) => Number.isFinite(n))
+            .reduce((a, b) => Math.max(a, b), 0) ?? 0;
+        return [{ source_max_order_id: String(maxId) }];
+      }
+
+      if (
+        text.includes("FROM public.reports") &&
+        text.includes("org_id = $1 AND id = $2")
+      ) {
+        return company.reports
+          .filter(
+            (row) => row.org_id === params[0] && String(row.id) === String(params[1]),
+          )
+          // The real SQL selects `id::text AS run_id`; mirror that alias here.
+          .map((row) => ({ ...row, run_id: String(row.id) }));
+      }
+
+      if (
+        text.includes("FROM public.reports") &&
+        text.includes("org_id = $1") &&
+        text.includes("LIMIT 1")
+      ) {
+        return company.reports.filter((row) => row.org_id === params[0]);
+      }
+
+      if (text.includes("INSERT INTO public.reports")) {
+        const row = {
+          id: params[0],
+          org_id: params[1],
+          owner_user_id: params[2],
+          request_id: params[3],
+          report_year: params[4],
+          source_max_order_id: params[5],
+          status: params[6],
+          current_step: params[7],
+          current_page: 0,
+          failed_step: null,
+          error_reason: null,
+          next_action: null,
+          summary: null,
+          updated_at: new Date(),
+          published_at: null,
+          approver_user_id: null,
+        };
+        company.reports.push(row);
+        return [row];
+      }
+
+      if (text.includes("UPDATE public.reports")) {
+        // SET clause updates pass params[0]=org_id, params[1]=id.
+        const targetId = params[1];
+        const targetOrg = params[0];
+        const report = company.reports.find(
+          (row) => row.org_id === targetOrg && String(row.id) === String(targetId),
+        );
+        if (!report) return [];
+        // setReportState passes: org_id=$1, id=$2, status=$3, current_step=$4,
+        // current_page=$5, failed_step=$6, error_reason=$7, next_action=$8,
+        // summary=$9. Other report updates keep params[0]=org_id, params[1]=id
+        // and only touch status/error_reason, which we mirror when present.
+        if (params[2] !== undefined) report.status = params[2];
+        if (params[3] !== undefined) report.current_step = params[3];
+        if (params[4] !== undefined) report.current_page = params[4];
+        if (params[5] !== undefined) report.failed_step = params[5];
+        if (params[6] !== undefined) report.error_reason = params[6];
+        if (params[7] !== undefined) report.next_action = params[7];
+        if (params[8] !== undefined) report.summary = params[8];
+        report.updated_at = new Date();
+        return [report];
       }
 
       throw new Error(`Unexpected fake query: ${text}`);

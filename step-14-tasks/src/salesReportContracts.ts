@@ -10,6 +10,7 @@ export const salesReportStatusSchema = z.enum([
   "refused",
   "failed",
   "expired",
+  "cancelled",
 ]);
 
 export const startSalesReportInputSchema = z
@@ -24,7 +25,7 @@ export const startSalesReportTaskOutputSchema = z
     taskId: z.string().uuid(),
     runId: z.string().uuid(),
     year: z.number().int(),
-    status: z.enum(["working", "input_required", "completed", "failed", "cancelled"]),
+    status: z.enum(["queued", "working", "input_required", "completed", "failed", "cancelled"]),
     message: z.string(),
     // For input_required tasks, includes elicitation info
     needsConfirmation: z.boolean().default(false),
