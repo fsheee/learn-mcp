@@ -472,6 +472,14 @@ export async function recordApprovalAndPublish(
   ) {
     return;
   }
+  // Log the actual values for debugging
+  console.error("recordApprovalAndPublish debug:", {
+    expectedStatus: "approval_received",
+    actualStatus: report.status,
+    expectedApprover: approverUserId,
+    actualApprover: report.approver_user_id,
+    match: report.status === "approval_received" && report.approver_user_id === approverUserId,
+  });
   if (
     report.status !== "approval_received" ||
     report.approver_user_id !== approverUserId
@@ -633,6 +641,10 @@ export async function runSalesReportWorkflow(
       approvalEvent.payload,
     );
     if (!parsedApproval.success) {
+      console.error("Approval event failed Zod validation:", {
+        payload: approvalEvent.payload,
+        issues: JSON.stringify(parsedApproval.error.issues),
+      });
       throw new NonRetryableError("The approval event is invalid.");
     }
 

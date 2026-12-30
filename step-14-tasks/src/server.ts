@@ -184,6 +184,7 @@ export function createServer(env: Env, ctx: UserContext): McpServer {
       name: error instanceof Error ? error.name : "UnknownError",
       message: error instanceof Error ? error.message : "UnknownError",
       stack: error instanceof Error ? error.stack : undefined,
+      issues: error instanceof z.ZodError ? JSON.stringify(error.issues) : undefined,
     });
   }
 

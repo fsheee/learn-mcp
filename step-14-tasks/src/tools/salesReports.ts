@@ -62,7 +62,8 @@ export async function startSalesReport(
   }
 
   const runId = crypto.randomUUID();
-  const estimatedYears = parseInt(sourceMaxOrderId) / 1000; // rough estimate based on order volume
+  // Whole years of order volume, so the value stays an integer for the task output.
+  const estimatedYears = Math.floor(parseInt(sourceMaxOrderId) / 1000);
   const needsConfirmation = estimatedYears > 1;
 
   await run(ctx, ({ query }) =>

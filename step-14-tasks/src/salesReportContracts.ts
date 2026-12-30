@@ -15,7 +15,8 @@ export const salesReportStatusSchema = z.enum([
 
 export const startSalesReportInputSchema = z
   .object({
-    year: z.number().int().min(2000).max(2100),
+    year: z.union([z.number().int(), z.string().regex(/^\d{4}$/).transform(Number)])
+      .pipe(z.number().int().min(2000).max(2100)),
   })
   .strict();
 
@@ -29,7 +30,7 @@ export const startSalesReportTaskOutputSchema = z
     message: z.string(),
     // For input_required tasks, includes elicitation info
     needsConfirmation: z.boolean().default(false),
-    estimatedYears: z.number().int().nonnegative().default(0),
+    estimatedYears: z.union([z.number(), z.string()]).transform(val => Math.floor(Number(val))).pipe(z.number().int().nonnegative()).default(0),
   })
   .strict();
 
