@@ -158,15 +158,37 @@ export function createFakeTenantRunner(
       }
 
       if (text.includes("INSERT INTO public.reports")) {
-        const row = {
-          id: params[0],
-          org_id: params[1],
-          owner_user_id: params[2],
-          request_id: params[3],
-          report_year: params[4],
-          source_max_order_id: params[5],
-          status: params[6],
-          current_step: params[7],
+        // Map INSERT columns to values, mixing $N params and SQL literals
+        // (startSalesReport uses literals for status/current_step; test
+        // seeds may add approver_user_id). ON CONFLICT (org_id, id) DO
+        // NOTHING means a duplicate insert returns the existing row.
+        const colsMatch = text.match(/INSERT INTO public.reports\s*\(([^)]+)\)/i);
+        const valuesMatch = text.match(/VALUES\s*\(([^)]+)\)/i);
+        if (!colsMatch || !valuesMatch) {
+          throw new Error(`Cannot parse INSERT public.reports: ${text}`);
+        }
+        const cols = colsMatch[1].split(",").map((c) => c.trim());
+        const rawValues = valuesMatch[1].split(",").map((v) => v.trim());
+        if (cols.length !== rawValues.length) {
+          throw new Error(`INSERT public.reports column/value mismatch: ${text}`);
+        }
+        const inserted: Record<string, unknown> = {};
+        rawValues.forEach((raw, i) => {
+          if (/^\$\d+$/.test(raw)) {
+            inserted[cols[i]] = params[Number(raw.slice(1)) - 1];
+          } else if (raw.toUpperCase() === "NULL") {
+            inserted[cols[i]] = null;
+          } else {
+            inserted[cols[i]] = raw.replace(/^'|'$/g, "");
+          }
+        });
+        const existing = company.reports.find(
+          (row) =>
+            row.org_id === inserted.org_id &&
+            String(row.id) === String(inserted.id),
+        );
+        if (existing) return [existing];
+        const full = {
           current_page: 0,
           failed_step: null,
           error_reason: null,
@@ -175,32 +197,137 @@ export function createFakeTenantRunner(
           updated_at: new Date(),
           published_at: null,
           approver_user_id: null,
+          ...inserted,
         };
-        company.reports.push(row);
-        return [row];
+        company.reports.push(full);
+        return [full];
       }
 
       if (text.includes("UPDATE public.reports")) {
-        // SET clause updates pass params[0]=org_id, params[1]=id.
         const targetId = params[1];
         const targetOrg = params[0];
         const report = company.reports.find(
           (row) => row.org_id === targetOrg && String(row.id) === String(targetId),
         );
         if (!report) return [];
-        // setReportState passes: org_id=$1, id=$2, status=$3, current_step=$4,
-        // current_page=$5, failed_step=$6, error_reason=$7, next_action=$8,
-        // summary=$9. Other report updates keep params[0]=org_id, params[1]=id
-        // and only touch status/error_reason, which we mirror when present.
-        if (params[2] !== undefined) report.status = params[2];
-        if (params[3] !== undefined) report.current_step = params[3];
-        if (params[4] !== undefined) report.current_page = params[4];
-        if (params[5] !== undefined) report.failed_step = params[5];
-        if (params[6] !== undefined) report.error_reason = params[6];
-        if (params[7] !== undefined) report.next_action = params[7];
-        if (params[8] !== undefined) report.summary = params[8];
-        report.updated_at = new Date();
-        return [report];
+
+        // Extract the full SET clause (text between SET and WHERE, or SET and end)
+        const setMatch = text.match(/SET\s+(.*?)(?:\s+WHERE|\s*$)/i);
+        const setClause = setMatch ? setMatch[1].toLowerCase() : "";
+
+        // Helper to test if a column is set to a specific literal
+        const setsStatusTo = (val: string) =>
+          new RegExp(`status\\s*=\\s*${val.replace("'", "\\'")}`, "i").test(setClause);
+        const setsCurrentStepTo = (val: string) =>
+          new RegExp(`current_step\\s*=\\s*${val.replace("'", "\\'")}`, "i").test(setClause);
+
+        // 1. Reservation in approveSalesReport:
+        //    SET status = 'approval_received', approver_user_id = $3,
+        //        current_step = 'approval received', updated_at = NOW()
+        //    WHERE status = 'awaiting_approval'
+        if (setsStatusTo("'approval_received'") && setsCurrentStepTo("'approval received'")) {
+          report.status = "approval_received";
+          report.current_step = "approval received";
+          report.approver_user_id = params[2] ?? report.approver_user_id;
+          report.updated_at = new Date();
+          return [report];
+        }
+
+        // 2. Publish in recordApprovalAndPublish:
+        //    SET status = 'published', current_step = 'published',
+        //        failed_step = NULL, error_reason = NULL, next_action = NULL,
+        //        published_at = COALESCE(published_at, NOW()), updated_at = NOW()
+        if (setsStatusTo("'published'") && setsCurrentStepTo("'published'")) {
+          report.status = "published";
+          report.current_step = "published";
+          report.failed_step = null;
+          report.error_reason = null;
+          report.next_action = null;
+          report.published_at = new Date();
+          report.updated_at = new Date();
+          return [report];
+        }
+
+        // 3. Refuse in recordApprovalAndPublish:
+        //    SET status = 'refused', current_step = 'refused before publishing',
+        //        failed_step = 'publish authorization', error_reason = $3,
+        //        next_action = $4, updated_at = NOW()
+        if (setsStatusTo("'refused'") && setsCurrentStepTo("'refused before publishing'")) {
+          report.status = "refused";
+          report.current_step = "refused before publishing";
+          report.failed_step = "publish authorization";
+          // error_reason and next_action are params[2] and params[3] in that query
+          if (params[2] !== undefined) report.error_reason = params[2];
+          if (params[3] !== undefined) report.next_action = params[3];
+          report.updated_at = new Date();
+          return [report];
+        }
+
+        // 4. Failure in startSalesReport (catch block):
+        //    SET status = 'failed', current_step = 'start workflow',
+        //        failed_step = 'start workflow', error_reason = ..., next_action = ..., updated_at = NOW()
+        if (setsStatusTo("'failed'") && setsCurrentStepTo("'start workflow'")) {
+          report.status = "failed";
+          report.current_step = "start workflow";
+          report.failed_step = "start workflow";
+          if (params[2] !== undefined) report.error_reason = params[2];
+          if (params[3] !== undefined) report.next_action = params[3];
+          report.updated_at = new Date();
+          return [report];
+        }
+
+        // 5. Expiry in runSalesReportWorkflow catch block:
+        //    SET status = 'expired', current_step = 'wait for manager approval',
+        //        failed_step = 'wait for manager approval', error_reason = ..., next_action = ..., updated_at = NOW()
+        if (setsStatusTo("'expired'")) {
+          report.status = "expired";
+          if (params[2] !== undefined) report.current_step = params[2];
+          if (params[3] !== undefined) report.failed_step = params[3];
+          if (params[4] !== undefined) report.error_reason = params[4];
+          if (params[5] !== undefined) report.next_action = params[5];
+          report.updated_at = new Date();
+          return [report];
+        }
+
+        // 6. setReportState generic:
+        //    SET status = COALESCE($3, status), current_step = $4,
+        //        current_page = COALESCE($5, current_page), failed_step = $6,
+        //        error_reason = $7, next_action = $8, summary = COALESCE($9::jsonb, summary)
+        if (/status\s*=\s*coalesce\(/i.test(setClause)) {
+          if (params[2] !== undefined) report.status = params[2];
+          if (params[3] !== undefined) report.current_step = params[3];
+          if (params[4] !== undefined) report.current_page = params[4];
+          if (params[5] !== undefined) report.failed_step = params[5];
+          if (params[6] !== undefined) report.error_reason = params[6];
+          if (params[7] !== undefined) report.next_action = params[7];
+          if (params[8] !== undefined) report.summary = params[8];
+          report.updated_at = new Date();
+          return [report];
+        }
+
+        // 7. Approval delivery failure in approveSalesReport catch block:
+        //    SET error_reason = '...', next_action = '...', updated_at = NOW()
+        //    WHERE status = 'approval_received' AND approver_user_id = $3
+        if (/error_reason\s*=\s*\$/.test(setClause) &&
+            /next_action\s*=\s*\$/.test(setClause)) {
+          // Only sets error_reason and next_action; status stays 'approval_received'
+          if (params[2] !== undefined) report.error_reason = params[2];
+          if (params[3] !== undefined) report.next_action = params[3];
+          report.updated_at = new Date();
+          return [report];
+        }
+
+        // 8. Cancellation in cancelReport:
+        //    SET status = 'cancelled', current_step = 'cancelled', updated_at = NOW()
+        if (setsStatusTo("'cancelled'") && setsCurrentStepTo("'cancelled'")) {
+          report.status = "cancelled";
+          report.current_step = "cancelled";
+          report.updated_at = new Date();
+          return [report];
+        }
+
+        // Unknown UPDATE pattern; fail so we notice in tests
+        throw new Error(`Unhandled UPDATE public.reports: ${text}`);
       }
 
       throw new Error(`Unexpected fake query: ${text}`);

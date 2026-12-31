@@ -472,14 +472,6 @@ export async function recordApprovalAndPublish(
   ) {
     return;
   }
-  // Log the actual values for debugging
-  console.error("recordApprovalAndPublish debug:", {
-    expectedStatus: "approval_received",
-    actualStatus: report.status,
-    expectedApprover: approverUserId,
-    actualApprover: report.approver_user_id,
-    match: report.status === "approval_received" && report.approver_user_id === approverUserId,
-  });
   if (
     report.status !== "approval_received" ||
     report.approver_user_id !== approverUserId
@@ -564,8 +556,6 @@ export async function runSalesReportWorkflow(
   }
   const params = parsed.data;
   let currentStep = "initialize report";
-  // Tracked so the failure handler does not overwrite an approval timeout's
-  // more specific "expired" status with a generic "failed".
   let expiryRecorded = false;
 
   try {
@@ -615,9 +605,17 @@ export async function runSalesReportWorkflow(
     currentStep = "wait for manager approval";
     let approvalEvent: { payload: { approverUserId: string } };
     try {
-      await setReportState(env, params, {
-        status: "awaiting_approval",
-        currentStep: "awaiting manager approval",
+      // Wrap this state write in a step so it runs ONCE and is NOT re-run
+      // when the Workflow wakes from waitForEvent. Otherwise the Workflow
+      // body re-executes this line on wake and clobbers the tool's
+      // "approval_received" status back to "awaiting_approval", which then
+      // makes recordApprovalAndPublish reject the approval.
+      await step.do("set report awaiting approval", retrySettings, async () => {
+        await setReportState(env, params, {
+          status: "awaiting_approval",
+          currentStep: "awaiting manager approval",
+        });
+        return { ready: true };
       });
       approvalEvent = await step.waitForEvent<{ approverUserId: string }>(
         "wait for manager approval",

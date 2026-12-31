@@ -17,10 +17,10 @@ import type { UserContext } from "../../src/tenant";
 const seedOrg = "org_alpha";
 const otherOrg = "org_beta";
 
-const runner = createFakeTenantRunner({
+const { runner, data } = createFakeTenantRunner({
   [seedOrg]: {},
   [otherOrg]: {},
-}).runner;
+});
 
 const alpha = context(seedOrg, "user_alpha", "admin");
 const betaAdmin = context(otherOrg, "user_beta", "admin");
@@ -198,6 +198,138 @@ describe("workflow cancellation", () => {
     await expect(cancelReport(env as any, betaAdmin, started.runId)).rejects.toThrow(
       /not found|your company|company/,
     );
+  });
+});
+
+describe("approve and publish", () => {
+  const reportId = "11111111-2222-4333-8444-555555555555";
+
+  beforeEach(async () => {
+    // Clear reports for both companies.
+    for (const org of [seedOrg, otherOrg]) {
+      if (data[org]) data[org].reports = [];
+    }
+  });
+
+  it("publishes when the approval matches and both users are still admins", async () => {
+    const admin = context(seedOrg, "user_alpha_admin", "admin");
+    const starter = context(seedOrg, "user_alpha_starter", "member");
+
+    await runner(starter, ({ query }) =>
+      query(
+        `INSERT INTO public.reports (id, org_id, owner_user_id, request_id, report_year, source_max_order_id, status, current_step, approver_user_id)
+         VALUES ($1, $2, $3, $4, $5, $6, 'approval_received', 'awaiting manager approval', $7)`,
+        [reportId, seedOrg, starter.userId, starter.requestId, 2025, "0", admin.userId],
+      ),
+    );
+
+    const params = {
+      orgId: seedOrg,
+      userId: starter.userId,
+      requestId: starter.requestId,
+      runId: reportId,
+      year: 2025,
+      sourceMaxOrderId: "0",
+    };
+
+    await recordApprovalAndPublish(
+      {} as Env,
+      params as never,
+      admin.userId,
+      {
+        runner,
+        loadTenantTier: async () => "shared" as const,
+        loadMemberRole: async (_orgId, userId) =>
+          userId === admin.userId ? "admin" : "member",
+      },
+    );
+
+    const rows = await runner(starter, ({ query }) =>
+      query(`SELECT status FROM public.reports WHERE org_id = $1 AND id = $2`, [
+        seedOrg,
+        reportId,
+      ]),
+    );
+    expect(rows[0].status).toBe("published");
+  });
+
+  it("refuses to publish when the approval event does not match", async () => {
+    const admin = context(seedOrg, "user_alpha_admin", "admin");
+    const starter = context(seedOrg, "user_alpha_starter", "member");
+    const wrongApprover = "someone-else";
+
+    await runner(starter, ({ query }) =>
+      query(
+        `INSERT INTO public.reports (id, org_id, owner_user_id, request_id, report_year, source_max_order_id, status, current_step, approver_user_id)
+         VALUES ($1, $2, $3, $4, $5, $6, 'approval_received', 'awaiting manager approval', $7)`,
+        [reportId, seedOrg, starter.userId, starter.requestId, 2025, "0", admin.userId],
+      ),
+    );
+
+    const params = {
+      orgId: seedOrg,
+      userId: starter.userId,
+      requestId: starter.requestId,
+      runId: reportId,
+      year: 2025,
+      sourceMaxOrderId: "0",
+    };
+
+    await expect(
+      recordApprovalAndPublish(
+        {} as Env,
+        params as never,
+        wrongApprover,
+        {
+          runner,
+          loadTenantTier: async () => "shared" as const,
+          loadMemberRole: async (_orgId, userId) =>
+            userId === admin.userId ? "admin" : "member",
+        },
+      ),
+    ).rejects.toThrow(/does not match the recorded approval/);
+  });
+
+  it("refuses to publish when the starter is no longer a member", async () => {
+    const admin = context(seedOrg, "user_alpha_admin", "admin");
+    const starter = context(seedOrg, "user_alpha_starter", "member");
+
+    await runner(starter, ({ query }) =>
+      query(
+        `INSERT INTO public.reports (id, org_id, owner_user_id, request_id, report_year, source_max_order_id, status, current_step, approver_user_id)
+         VALUES ($1, $2, $3, $4, $5, $6, 'approval_received', 'awaiting manager approval', $7)`,
+        [reportId, seedOrg, starter.userId, starter.requestId, 2025, "0", admin.userId],
+      ),
+    );
+
+    const params = {
+      orgId: seedOrg,
+      userId: starter.userId,
+      requestId: starter.requestId,
+      runId: reportId,
+      year: 2025,
+      sourceMaxOrderId: "0",
+    };
+
+    await recordApprovalAndPublish(
+      {} as Env,
+      params as never,
+      admin.userId,
+      {
+        runner,
+        loadTenantTier: async () => "shared" as const,
+        loadMemberRole: async (_orgId, userId) =>
+          userId === admin.userId ? "admin" : null,
+      },
+    );
+
+    const rows = await runner(starter, ({ query }) =>
+      query(`SELECT status FROM public.reports WHERE org_id = $1 AND id = $2`, [
+        seedOrg,
+        reportId,
+      ]),
+    );
+    expect(rows[0].status).toBe("refused");
   });
 });
 
